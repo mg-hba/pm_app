@@ -1,0 +1,5 @@
+# Dependencies for PythonAnywhere.com, Private Server, and Pydroid3
+# Note: The built-in stdlib server fallback also runs with zero external packages.
+Flask>=3.0.0
+Werkzeug>=3.0.0
+gunicorn>=21.2.0

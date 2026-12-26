@@ -1,0 +1,73 @@
+import type { WindowInstance } from '../types/pm';
+
+interface TaskbarProps {
+  windows: WindowInstance[];
+  activeInstanceId: string | null;
+  onActivate: (instanceId: string) => void;
+  onRestoreOrToggle: (instanceId: string) => void;
+  onClose: (instanceId: string) => void;
+}
+
+export function Taskbar({
+  windows,
+  activeInstanceId,
+  onActivate,
+  onRestoreOrToggle,
+  onClose,
+}: TaskbarProps) {
+  if (windows.length === 0) {
+    return null;
+  }
+
+  return (
+    <div
+      aria-label="نوار پنجره‌های باز و کمینه‌شده"
+      className="sticky bottom-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur px-4 py-2 flex items-center gap-2 overflow-x-auto"
+    >
+      <span className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0 pl-2 border-l border-slate-200 dark:border-slate-800">
+        پنجره‌ها ({windows.length})
+      </span>
+
+      <div className="flex items-center gap-2 flex-1 min-w-0">
+        {windows.map((win) => {
+          const isCurrent = win.instanceId === activeInstanceId && !win.minimized;
+          return (
+            <div
+              key={win.instanceId}
+              className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors shrink-0 ${
+                isCurrent
+                  ? 'border-blue-600 bg-blue-50 text-blue-900 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-100'
+                  : win.minimized
+                    ? 'border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300'
+                    : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (win.minimized) {
+                    onRestoreOrToggle(win.instanceId);
+                  } else {
+                    onActivate(win.instanceId);
+                  }
+                }}
+                className="font-medium whitespace-nowrap cursor-pointer"
+              >
+                {win.title}
+                {win.minimized ? ' (کمینه)' : ''}
+              </button>
+              <button
+                type="button"
+                onClick={() => onClose(win.instanceId)}
+                aria-label={`بستن ${win.title}`}
+                className="w-5 h-5 flex items-center justify-center rounded hover:bg-slate-200 dark:hover:bg-slate-700 font-mono-tabular text-sm leading-none cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
