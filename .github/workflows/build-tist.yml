@@ -1,4 +1,4 @@
-name: Build dist into tist
+name: Build dist
 
 on:
   workflow_dispatch:
@@ -6,13 +6,13 @@ on:
       commit_message:
         description: "Commit message"
         required: false
-        default: "Build dist output into tist folder"
+        default: "Build dist folder"
 
 permissions:
   contents: write
 
 jobs:
-  build-and-copy-dist:
+  build-dist:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -36,18 +36,11 @@ jobs:
           fi
           npm run build
 
-      - name: Copy dist contents into tist
-        run: |
-          rm -rf tist
-          mkdir -p tist
-          cp -r dist/. tist/
-          ls -la tist tist/assets 2>/dev/null || ls -la tist
-
-      - name: Commit and push tist folder
+      - name: Commit and push dist folder
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f tist
+          git add -f dist
           if git diff --staged --quiet; then
             echo "No changes to commit."
             exit 0
