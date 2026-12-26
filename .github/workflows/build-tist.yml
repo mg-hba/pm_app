@@ -1,0 +1,55 @@
+name: Build dist into tist
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_message:
+        description: "Commit message"
+        required: false
+        default: "Build dist output into tist folder"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-copy-dist:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies and build
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+          npm run build
+
+      - name: Copy dist contents into tist
+        run: |
+          rm -rf tist
+          mkdir -p tist
+          cp -r dist/. tist/
+          ls -la tist tist/assets 2>/dev/null || ls -la tist
+
+      - name: Commit and push tist folder
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f tist
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "${{ github.event.inputs.commit_message }}"
+          git push origin main
