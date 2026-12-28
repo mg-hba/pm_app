@@ -1,0 +1,6 @@
+{
+  "name": "سامانه جامع PM",
+  "description": "سامانه جامع نگهداری و تعمیرات پیشگیرانه کارخانه (PM / CMMS) مبتنی بر PostgreSQL و SQLite آفلاین با درخت دارایی‌های قابل تنظیم، استخراج BOM چندشیتی، مدیریت خرابی ضدتکرار و تحلیل شاخص‌های MTBF و MTTR",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
