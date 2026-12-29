@@ -1,0 +1,7 @@
+# Dependencies for PythonAnywhere.com, Cloud Server, Termux, and Pydroid3
+# Note: PostgreSQL wire driver (pg_wire.py), Excel (.xlsx) generator/parser (xlsx_codec.py),
+# S3 SigV4 uploader, and HTTP server (--stdlib) use 100% pure Python stdlib so Android builds
+# never fail on C extensions!
+Flask>=3.0.0
+Werkzeug>=3.0.0
+gunicorn>=21.2.0
