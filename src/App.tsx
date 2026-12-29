@@ -65,7 +65,7 @@ const NAV_ITEMS: Array<{ id: 'main' | FormId; label: string; labelEn: string; sh
   { id: 'personnel_org', label: 'سازمان، پرسنل، شیفت و مرخصی', labelEn: 'Org, Shifts & RBAC', short: 'جایگزین شیفت و دسترسی ریزدانه' },
   { id: 'integrations', label: 'یکپارچه‌سازی، فیلد سفارشی و وب‌هوک', labelEn: 'Integrations & Webhooks', short: 'فیلد پویا، HMAC و کلید API' },
   { id: 'guide', label: 'راهنما', labelEn: 'User Guide', short: 'آموزش بخش به بخش' },
-  { id: 'versions_changelog', label: 'تغییرات و نسخه‌ها', labelEn: 'Versions', short: 'نسخه 0.0.0.4.2 و مستندات' },
+  { id: 'versions_changelog', label: 'تغییرات و نسخه‌ها', labelEn: 'Versions', short: 'نسخه 0.0.0.4.3 و مستندات' },
   { id: 'developer', label: 'فرم ویژه توسعه‌دهنده', labelEn: 'Developer Console', short: 'لاگ کد، PostgreSQL و ۵ فرمت' },
 ];
 
@@ -460,7 +460,7 @@ export default function App() {
   }
 
   const visibleWindows = windows.filter((w) => !w.minimized);
-  const currentVersion = dashboard?.latest_version?.version ?? '0.0.0.4.2';
+  const currentVersion = dashboard?.latest_version?.version ?? '0.0.0.4.3';
   const unreadNotifCount = dashboard?.kpis?.unread_notifications ?? 0;
   const effectiveCanApprove =
     canApproveUsers || canUserDo(currentUser, 'personnel_org', 'approve');

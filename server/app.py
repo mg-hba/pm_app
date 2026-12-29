@@ -1,5 +1,5 @@
 """
-Dual-mode Python Web Server (v0.0.0.4.1):
+Dual-mode Python Web Server (v0.0.0.4.3):
   1. Uses Flask (WSGI-ready).
   2. Falls back cleanly to Python's built-in ThreadingHTTPServer when Flask is not installed.
 Enforces strict blocking of HTTP access to all program source files, schemas, docs, external storage, and DB files.

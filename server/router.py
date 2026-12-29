@@ -1,5 +1,5 @@
 """
-Framework-agnostic API router for PM v0.0.0.4.1:
+Framework-agnostic API router for PM v0.0.0.4.3:
   - Granular RBAC (`user_can`: view, create, edit, delete, export, import, approve)
   - Strict "Invisible App" enforcement (404 on unauthorized form access, stealth developer isolation)
   - Forensic event & traceback logging (`app_logs`)

@@ -159,10 +159,413 @@ def _column_exists(conn: Any, table: str, column: str) -> bool:
     return column in get_table_columns(conn, table)
 
 
+def _ensure_sqlite_columns(conn: Any, table: str, specs: list[tuple[str, str]]) -> None:
+    if not table_exists(conn, table):
+        return
+    existing = set(get_table_columns(conn, table))
+    for col_name, col_def in specs:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}")
+            existing.add(col_name)
+
+
+def _preflight_sqlite_migrations(conn: Any) -> None:
+    """
+    Idempotent pre-flight column migrations for SQLite BEFORE executing schema.sql.
+    Prevents `sqlite3.OperationalError: no such column: ...` when schema.sql executes
+    `CREATE INDEX IF NOT EXISTS ...` on columns introduced in newer versions (e.g. `app_logs.error_signature`,
+    `assets_tree.equipment_type`, `em_logs.tx_key`, `org_roles.parent_role_id`, `personnel.reset_code_hash`).
+    Safe on both fresh databases (tables don't exist yet) and legacy v0.0.0.1–v0.0.0.4.2 databases.
+    """
+    _ensure_sqlite_columns(
+        conn,
+        "equipment_types",
+        [("description", "TEXT DEFAULT ''")],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "asset_level_definitions",
+        [
+            ("name_en", "TEXT NOT NULL DEFAULT ''"),
+            ("code_prefix", "TEXT NOT NULL DEFAULT 'AST'"),
+            ("is_workshop", "INTEGER NOT NULL DEFAULT 0"),
+            ("description", "TEXT DEFAULT ''"),
+            ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "assets_tree",
+        [
+            ("parent_id", "INTEGER"),
+            ("level", "INTEGER NOT NULL DEFAULT 1"),
+            ("level_label", "TEXT NOT NULL DEFAULT 'تجهیز'"),
+            ("category", "TEXT NOT NULL DEFAULT 'عمومی'"),
+            ("equipment_type", "TEXT NOT NULL DEFAULT 'تجهیز عمومی'"),
+            ("status", "TEXT NOT NULL DEFAULT 'operational'"),
+            ("manufacturer", "TEXT DEFAULT ''"),
+            ("model_no", "TEXT DEFAULT ''"),
+            ("serial_no", "TEXT DEFAULT ''"),
+            ("quantity_in_parent", "REAL NOT NULL DEFAULT 1"),
+            ("unit", "TEXT NOT NULL DEFAULT 'عدد'"),
+            ("specs", "TEXT DEFAULT ''"),
+            ("linked_forms", "TEXT NOT NULL DEFAULT '[\"bom\",\"work_orders\",\"em_logs\"]'"),
+            ("custom_fields", "TEXT NOT NULL DEFAULT '{}'"),
+            ("sort_order", "INTEGER NOT NULL DEFAULT 0"),
+            ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "action_templates",
+        [
+            ("default_minutes", "INTEGER NOT NULL DEFAULT 30"),
+            ("notes", "TEXT DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "part_categories",
+        [("description", "TEXT DEFAULT ''")],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "spare_parts",
+        [
+            ("asset_node_id", "INTEGER"),
+            ("category", "TEXT NOT NULL DEFAULT 'مکانیکی'"),
+            ("unit", "TEXT NOT NULL DEFAULT 'عدد'"),
+            ("quantity", "REAL NOT NULL DEFAULT 0"),
+            ("min_stock", "REAL NOT NULL DEFAULT 2"),
+            ("location", "TEXT DEFAULT ''"),
+            ("unit_cost", "REAL NOT NULL DEFAULT 0"),
+            ("notes", "TEXT DEFAULT ''"),
+            ("custom_fields", "TEXT NOT NULL DEFAULT '{}'"),
+            ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "pm_schedules",
+        [
+            ("frequency_type", "TEXT NOT NULL DEFAULT 'monthly'"),
+            ("interval_value", "INTEGER NOT NULL DEFAULT 1"),
+            ("checklist_items", "TEXT NOT NULL DEFAULT '[]'"),
+            ("estimated_minutes", "INTEGER NOT NULL DEFAULT 60"),
+            ("assigned_to", "TEXT DEFAULT ''"),
+            ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "work_orders",
+        [
+            ("pm_schedule_id", "INTEGER"),
+            ("em_log_id", "INTEGER"),
+            ("wo_type", "TEXT NOT NULL DEFAULT 'PM'"),
+            ("discipline", "TEXT NOT NULL DEFAULT 'عمومی'"),
+            ("description", "TEXT DEFAULT ''"),
+            ("priority", "TEXT NOT NULL DEFAULT 'medium'"),
+            ("status", "TEXT NOT NULL DEFAULT 'open'"),
+            ("assigned_to", "TEXT DEFAULT ''"),
+            ("assigned_personnel_ids", "TEXT NOT NULL DEFAULT '[]'"),
+            ("completed_at", "TEXT"),
+            ("actual_work_hours", "REAL NOT NULL DEFAULT 0"),
+            ("consumed_parts", "TEXT NOT NULL DEFAULT '[]'"),
+            ("selected_actions", "TEXT NOT NULL DEFAULT '[]'"),
+            ("custom_fields", "TEXT NOT NULL DEFAULT '{}'"),
+            ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "em_logs",
+        [
+            ("work_order_id", "INTEGER"),
+            ("tx_key", "TEXT"),
+            ("disciplines_json", "TEXT NOT NULL DEFAULT '[\"عمومی\"]'"),
+            ("tagged_personnel_ids", "TEXT NOT NULL DEFAULT '[]'"),
+            ("failure_mode", "TEXT DEFAULT ''"),
+            ("root_cause", "TEXT DEFAULT ''"),
+            ("action_taken", "TEXT DEFAULT ''"),
+            ("ended_at", "TEXT"),
+            ("downtime_minutes", "INTEGER NOT NULL DEFAULT 0"),
+            ("work_hours", "REAL NOT NULL DEFAULT 0"),
+            ("reported_by", "TEXT DEFAULT ''"),
+            ("resolved_by_id", "INTEGER"),
+            ("resolved_by_name", "TEXT DEFAULT ''"),
+            ("custom_fields", "TEXT NOT NULL DEFAULT '{}'"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "org_roles",
+        [
+            ("hierarchy_rank", "INTEGER NOT NULL DEFAULT 10"),
+            ("parent_role_id", "INTEGER REFERENCES org_roles(id) ON DELETE SET NULL"),
+            ("default_duties", "TEXT DEFAULT ''"),
+            ("default_permissions_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "org_units",
+        [
+            ("parent_id", "INTEGER REFERENCES org_units(id) ON DELETE CASCADE"),
+            ("code", "TEXT"),
+            ("division", "TEXT NOT NULL DEFAULT 'فنی و مهندسی'"),
+            ("manager_role_id", "INTEGER REFERENCES org_roles(id) ON DELETE SET NULL"),
+            ("description", "TEXT DEFAULT ''"),
+            ("sort_order", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "shifts",
+        [
+            ("start_time", "TEXT NOT NULL DEFAULT '07:00'"),
+            ("end_time", "TEXT NOT NULL DEFAULT '15:00'"),
+            ("notes", "TEXT DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "shift_types",
+        [
+            ("shift_count", "INTEGER NOT NULL DEFAULT 3"),
+            ("hours_per_shift", "REAL NOT NULL DEFAULT 8"),
+            ("cycle_days", "INTEGER NOT NULL DEFAULT 3"),
+            ("cycle_start_date", "TEXT NOT NULL DEFAULT '2026-01-01'"),
+            ("slots_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("notes", "TEXT DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "shift_codes",
+        [
+            ("label", "TEXT NOT NULL DEFAULT ''"),
+            ("notes", "TEXT DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "personnel",
+        [
+            ("role_id", "INTEGER"),
+            ("shift_id", "INTEGER"),
+            ("shift_code_id", "INTEGER REFERENCES shift_codes(id) ON DELETE SET NULL"),
+            ("org_unit_id", "INTEGER REFERENCES org_units(id) ON DELETE SET NULL"),
+            ("supervisor_id", "INTEGER REFERENCES personnel(id) ON DELETE SET NULL"),
+            ("responsibilities", "TEXT DEFAULT ''"),
+            ("discipline_scope", "TEXT NOT NULL DEFAULT 'همه'"),
+            ("scoped_asset_ids", "TEXT NOT NULL DEFAULT '[]'"),
+            ("hide_parts_detail", "INTEGER NOT NULL DEFAULT 0"),
+            ("phone", "TEXT DEFAULT ''"),
+            ("username", "TEXT"),
+            ("firebase_uid", "TEXT"),
+            ("password_hash", "TEXT"),
+            ("reset_code_hash", "TEXT DEFAULT ''"),
+            ("reset_code_expires_at", "TEXT DEFAULT ''"),
+            ("reset_issued_by", "INTEGER"),
+            ("permissions_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("preferred_lang", "TEXT NOT NULL DEFAULT 'fa'"),
+            ("timezone", "TEXT NOT NULL DEFAULT 'Asia/Tehran'"),
+            ("custom_fields", "TEXT NOT NULL DEFAULT '{}'"),
+            ("is_developer", "INTEGER NOT NULL DEFAULT 0"),
+            ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+            ("approval_status", "TEXT NOT NULL DEFAULT 'approved'"),
+            ("approved_by", "INTEGER"),
+            ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "personnel_leave_swaps",
+        [
+            ("replacement_personnel_id", "INTEGER REFERENCES personnel(id) ON DELETE SET NULL"),
+            ("request_type", "TEXT NOT NULL DEFAULT 'leave'"),
+            ("shift_code_id", "INTEGER REFERENCES shift_codes(id) ON DELETE SET NULL"),
+            ("slot_key", "TEXT DEFAULT ''"),
+            ("start_time", "TEXT DEFAULT '00:00'"),
+            ("end_time", "TEXT DEFAULT '23:59'"),
+            ("total_hours", "REAL NOT NULL DEFAULT 0"),
+            ("status", "TEXT NOT NULL DEFAULT 'approved'"),
+            ("reason", "TEXT DEFAULT ''"),
+            ("approved_by", "INTEGER"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "personnel_overtime",
+        [
+            ("overtime_type", "TEXT NOT NULL DEFAULT 'regular'"),
+            ("work_order_id", "INTEGER REFERENCES work_orders(id) ON DELETE SET NULL"),
+            ("asset_node_id", "INTEGER REFERENCES assets_tree(id) ON DELETE SET NULL"),
+            ("reason", "TEXT DEFAULT ''"),
+            ("status", "TEXT NOT NULL DEFAULT 'pending'"),
+            ("approved_by", "INTEGER"),
+            ("approved_at", "TEXT DEFAULT ''"),
+            ("review_notes", "TEXT DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "asset_responsibilities",
+        [
+            ("responsibility_role", "TEXT NOT NULL DEFAULT 'primary'"),
+            ("responsibility_title", "TEXT NOT NULL DEFAULT 'مسئول اصلی'"),
+            ("notes", "TEXT DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "work_reports",
+        [
+            ("personnel_id", "INTEGER REFERENCES personnel(id) ON DELETE SET NULL"),
+            ("personnel_name", "TEXT NOT NULL DEFAULT ''"),
+            ("work_order_id", "INTEGER REFERENCES work_orders(id) ON DELETE SET NULL"),
+            ("em_log_id", "INTEGER REFERENCES em_logs(id) ON DELETE SET NULL"),
+            ("report_type", "TEXT NOT NULL DEFAULT 'EM'"),
+            ("discipline", "TEXT NOT NULL DEFAULT 'عمومی'"),
+            ("stop_started_at", "TEXT DEFAULT ''"),
+            ("stop_ended_at", "TEXT DEFAULT ''"),
+            ("downtime_minutes", "INTEGER NOT NULL DEFAULT 0"),
+            ("work_started_at", "TEXT DEFAULT ''"),
+            ("work_ended_at", "TEXT DEFAULT ''"),
+            ("work_hours", "REAL NOT NULL DEFAULT 0"),
+            ("stop_reason", "TEXT DEFAULT ''"),
+            ("action_taken", "TEXT DEFAULT ''"),
+            ("notes", "TEXT DEFAULT ''"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "notifications",
+        [
+            ("em_log_id", "INTEGER REFERENCES em_logs(id) ON DELETE CASCADE"),
+            ("work_order_id", "INTEGER REFERENCES work_orders(id) ON DELETE CASCADE"),
+            ("asset_node_id", "INTEGER REFERENCES assets_tree(id) ON DELETE CASCADE"),
+            ("disciplines_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("notification_role", "TEXT NOT NULL DEFAULT 'technician'"),
+            ("is_read", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "user_sessions",
+        [("session_overrides_json", "TEXT NOT NULL DEFAULT '{}'"),],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "attachments",
+        [
+            ("storage_backend", "TEXT NOT NULL DEFAULT 'disk'"),
+            ("mime_type", "TEXT NOT NULL DEFAULT 'application/octet-stream'"),
+            ("size_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("sha256", "TEXT NOT NULL DEFAULT ''"),
+            ("uploaded_by", "INTEGER"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "app_logs",
+        [
+            ("category", "TEXT NOT NULL DEFAULT 'runtime'"),
+            ("module", "TEXT DEFAULT ''"),
+            ("file_path", "TEXT DEFAULT ''"),
+            ("line_number", "INTEGER NOT NULL DEFAULT 0"),
+            ("function_name", "TEXT DEFAULT ''"),
+            ("traceback_text", "TEXT DEFAULT ''"),
+            ("user_id", "INTEGER"),
+            ("username", "TEXT DEFAULT ''"),
+            ("session_prefix", "TEXT DEFAULT ''"),
+            ("request_method", "TEXT DEFAULT ''"),
+            ("request_path", "TEXT DEFAULT ''"),
+            ("action_name", "TEXT DEFAULT ''"),
+            ("error_signature", "TEXT DEFAULT ''"),
+            ("params_json", "TEXT DEFAULT '{}'"),
+            ("client_context", "TEXT DEFAULT ''"),
+            ("environment", "TEXT DEFAULT 'server'"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "webhooks",
+        [
+            ("event_type", "TEXT NOT NULL DEFAULT '*'"),
+            ("secret_hmac", "TEXT NOT NULL DEFAULT ''"),
+            ("headers_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("field_mapping_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+        ],
+    )
+    _ensure_sqlite_columns(
+        conn,
+        "api_keys",
+        [
+            ("scopes_json", "TEXT NOT NULL DEFAULT '[\"read\"]'"),
+            ("created_by", "INTEGER"),
+            ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+            ("last_used_at", "TEXT DEFAULT ''"),
+        ],
+    )
+    conn.commit()
+
+
+def _exec_pg_guard(conn: Any, stmt: str, savepoint_name: str) -> None:
+    """Execute optional PostgreSQL DDL inside a SAVEPOINT so any error never aborts the outer TX."""
+    conn._raw.execute(f"SAVEPOINT {savepoint_name}")
+    try:
+        conn._raw.execute(stmt)
+        conn._raw.execute(f"RELEASE SAVEPOINT {savepoint_name}")
+    except Exception:
+        try:
+            conn._raw.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name}")
+            conn._raw.execute(f"RELEASE SAVEPOINT {savepoint_name}")
+        except Exception:
+            pass
+
+
+def _pg_index_exists(conn: Any, index_name: str) -> bool:
+    row = conn._raw.execute(
+        "SELECT 1 AS ok FROM pg_indexes WHERE schemaname = 'public' AND indexname = $1 LIMIT 1",
+        (index_name,),
+    ).fetchone()
+    return bool(row)
+
+
 def _apply_migrations(conn: Any) -> None:
     """Idempotent column & index upgrades for both SQLite and PostgreSQL."""
     if get_backend_type(conn) == "postgres":
-        # DDL, indexes, and unique constraints (incl. uq_em_asset_started_title) are owned by Drizzle schema.ts
+        # DDL, indexes, and unique constraints are owned by Drizzle schema.ts;
+        # inspect metadata first so no unnecessary DDL runs, and isolate any fallback DDL with SAVEPOINT.
+        pg_col_guards: list[tuple[str, str, str]] = [
+            ("app_logs", "username", "ALTER TABLE app_logs ADD COLUMN IF NOT EXISTS username TEXT DEFAULT ''"),
+            ("app_logs", "action_name", "ALTER TABLE app_logs ADD COLUMN IF NOT EXISTS action_name TEXT DEFAULT ''"),
+            ("app_logs", "error_signature", "ALTER TABLE app_logs ADD COLUMN IF NOT EXISTS error_signature TEXT DEFAULT ''"),
+            ("app_logs", "client_context", "ALTER TABLE app_logs ADD COLUMN IF NOT EXISTS client_context TEXT DEFAULT ''"),
+            ("asset_responsibilities", "responsibility_role", "ALTER TABLE asset_responsibilities ADD COLUMN IF NOT EXISTS responsibility_role TEXT NOT NULL DEFAULT 'primary'"),
+            ("personnel", "reset_code_hash", "ALTER TABLE personnel ADD COLUMN IF NOT EXISTS reset_code_hash TEXT DEFAULT ''"),
+            ("personnel", "reset_code_expires_at", "ALTER TABLE personnel ADD COLUMN IF NOT EXISTS reset_code_expires_at TEXT DEFAULT ''"),
+            ("personnel", "reset_issued_by", "ALTER TABLE personnel ADD COLUMN IF NOT EXISTS reset_issued_by INTEGER"),
+        ]
+        cols_cache: dict[str, set[str]] = {}
+        for idx, (tbl, col, stmt) in enumerate(pg_col_guards):
+            if tbl not in cols_cache:
+                cols_cache[tbl] = set(get_table_columns(conn, tbl)) if table_exists(conn, tbl) else set()
+            if cols_cache[tbl] and col not in cols_cache[tbl]:
+                _exec_pg_guard(conn, stmt, f"pm_pg_col_{idx}")
+
+        if table_exists(conn, "app_logs") and "error_signature" in (
+            cols_cache.get("app_logs") or set(get_table_columns(conn, "app_logs"))
+        ):
+            if not _pg_index_exists(conn, "idx_logs_sig"):
+                _exec_pg_guard(
+                    conn,
+                    "CREATE INDEX IF NOT EXISTS idx_logs_sig ON app_logs(error_signature)",
+                    "pm_pg_idx_logs_sig",
+                )
         return
 
     # SQLite incremental ALTER migrations for older v0.0.0.1 - v0.0.0.4 DB files
@@ -206,6 +609,9 @@ def _apply_migrations(conn: Any) -> None:
 
     try:
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_em_tx_key ON em_logs(tx_key)")
+    except sqlite3.IntegrityError:
+        pass
+    try:
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_em_asset_started_title ON em_logs(asset_node_id, started_at, title)")
     except sqlite3.IntegrityError:
         pass
@@ -381,8 +787,18 @@ def init_database(force_reseed: bool = False) -> None:
         schema_path = config.SCHEMA_PATH
         conn = _create_sqlite_connection()
         try:
+            _preflight_sqlite_migrations(conn)
             with open(schema_path, "r", encoding="utf-8") as f:
-                conn.executescript(f.read())
+                schema_sql = f.read()
+            try:
+                conn.executescript(schema_sql)
+            except sqlite3.IntegrityError:
+                # Guard against rare legacy SQLite DBs containing pre-0.0.0.4.1 duplicate em_logs rows
+                fallback_sql = schema_sql.replace(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_em_asset_started_title ON em_logs(asset_node_id, started_at, title);",
+                    "",
+                )
+                conn.executescript(fallback_sql)
 
             _apply_migrations(conn)
 
@@ -517,8 +933,8 @@ def _sync_version_records(conn: Any) -> None:
     )
     _upsert_version(
         conn,
-        APP_VERSION,
-        RELEASE_DATE,
+        "0.0.0.4.2",
+        "2026-12-28",
         "تقویم جلالی سراسری، رویدادهای پرسنل و اضافه‌کار، دیباگ گروه‌بندی‌شده، تغییر رمز ۳روشه، مدیریت پنجره واکنش‌گرا و لینک پیشرفته دارایی/BOM",
         "ارتقا به نسخه 0.0.0.4.2 شامل اتصال چندنقشی اشخاص به دارایی‌ها و زیرمجموعه‌های BOM، کنسول دیباگ جرم‌شناسی با گروه‌بندی و خروجی، تقویم جلالی پیش‌فرض سراسری، فرم پویای رویدادهای پرسنل با ماژول اضافه‌کار و گزارش ماهانه (XLSX/CSV/PDF)، فیلتر هم‌رده/هم‌واحد جایگزین مرخصی، تغییر رمز ۳روشه در صفحه ورود و تفکیک داشبورد شخصی از نمای تخصصی PM.",
         [
@@ -530,6 +946,20 @@ def _sync_version_records(conn: Any) -> None:
             "تفکیک صفحه اصلی به «داشبورد شخصی من» و «نمای تخصصی و شاخص‌های PM»",
             "فرم پویای «رویدادهای پرسنل [نام کاربر]» با ماژول کامل اضافه‌کار، مرخصی/جابه‌جایی با قفل درخواست‌کننده و محدودسازی هم‌واحد/هم‌رده، تایید سلسله‌مراتبی و خروجی ماهانه XLSX چندشیتی، CSV و گزارش چاپی PDF",
             "بازطراحی واکنش‌گرا و کارپسند فرم‌ها همراه با راهنمای گام‌به‌گام جامع تمام بخش‌ها",
+        ],
+        "0.0.0.4.2.md",
+    )
+    _upsert_version(
+        conn,
+        APP_VERSION,
+        RELEASE_DATE,
+        "رفع کامل خطای ارتقای اسکیمای SQLite (error_signature) در Pydroid 3 / Termux و یکپارچه‌سازی لانچر 0.0.0.4.3",
+        "افزودن مهاجرت پیش‌نیاز (Pre-Flight Migration) پیش از اجرای schema.sql در مسیر SQLite برای جلوگیری از خطای no such column روی پایگاه‌داده‌های ارتقایافته از نسخه‌های قبلی، ایمن‌سازی ستون‌ها و ایندکس‌های جدول app_logs و همگام‌سازی کامل لانچر main0.0.0.4.3.py.",
+        [
+            "افزودن گام Pre-Flight Migration پیش از executescript(schema.sql) در db_manager/connection.py برای ارتقای خودکار و idempotent ستون‌های جدید از جمله app_logs.error_signature، assets_tree.equipment_type و ستون‌های پرسنل/توقفات",
+            "ایمن‌سازی اجرای schema.sql روی دیتابیس‌های ارتقایافته در Pydroid 3، Termux و PythonAnywhere بدون خطای ایندکس یا تکراری‌بودن داده‌های قدیمی",
+            "افزودن گاردهای غیرمخرب PostgreSQL برای ستون‌های جدید app_logs، asset_responsibilities و بازیابی رمز عبور",
+            "ارتقای نقطه ورود یکپارچه به main0.0.0.4.3.py به‌همراه به‌روزرسانی مستندات و بیلد آماده dist/",
         ],
         f"{APP_VERSION}.md",
     )

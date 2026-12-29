@@ -207,7 +207,7 @@ export function DashboardView({
         : c.id === 'versions_changelog'
           ? {
               ...c,
-              desc: `نسخه ${d(data?.latest_version?.version ?? '0.0.0.4.2')} · تاریخچه تغییرات و مستندات نسخه‌ها`,
+              desc: `نسخه ${d(data?.latest_version?.version ?? '0.0.0.4.3')} · تاریخچه تغییرات و مستندات نسخه‌ها`,
             }
           : c,
     ),

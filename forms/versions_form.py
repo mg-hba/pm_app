@@ -27,7 +27,14 @@ def build_versions_body(params: dict[str, Any]) -> dict[str, Any]:
 
     docs_files: list[dict[str, Any]] = []
     if DOCS_DIR.exists():
-        for path in sorted(DOCS_DIR.glob("[0-9]*.md"), reverse=True):
+        def _doc_sort_key(p: Any) -> tuple[tuple[int, ...], int, str]:
+            stem = p.stem
+            is_en = 1 if stem.endswith(".en") else 0
+            base = stem[:-3] if is_en else stem
+            parts = tuple(int(x) if x.isdigit() else 0 for x in base.split("."))
+            return (parts, -is_en, p.name)
+
+        for path in sorted(DOCS_DIR.glob("[0-9]*.md"), key=_doc_sort_key, reverse=True):
             docs_files.append({
                 "filename": path.name,
                 "version": path.stem,

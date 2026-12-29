@@ -4,46 +4,55 @@ on:
   workflow_dispatch:
     inputs:
       commit_message:
-        description: "Commit message"
+        description: "Commit message for built dist"
         required: false
-        default: "Build dist folder"
+        default: "Build dist"
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-dist-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build-dist:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref }}
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "20"
+          cache: "npm"
 
-      - name: Install dependencies and build
+      - name: Install dependencies
         run: |
           if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps
-          elif [ -f yarn.lock ]; then
-            yarn install --frozen-lockfile
+            npm ci
           else
-            npm install --legacy-peer-deps
+            npm install
           fi
-          npm run build
 
-      - name: Commit and push dist folder
+      - name: Build dist
+        run: npm run build
+
+      - name: Commit and push dist
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f dist
-          if git diff --staged --quiet; then
-            echo "No changes to commit."
+          if git diff --cached --quiet; then
+            echo "No dist changes to commit."
             exit 0
           fi
-          git commit -m "${{ github.event.inputs.commit_message }}"
-          git push origin main
+          MSG="${{ inputs.commit_message }}"
+          [ -z "$MSG" ] && MSG="Build dist"
+          git commit -m "$MSG"
+          git push origin HEAD:${{ github.ref_name }}

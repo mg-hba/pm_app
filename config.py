@@ -1,5 +1,5 @@
 """
-Centralized configuration module for the Comprehensive PM (CMMS) System v0.0.0.4.2.
+Centralized configuration module for the Comprehensive PM (CMMS) System v0.0.0.4.3.
 Supports:
   - Server/Cloud PostgreSQL primary runtime (structured SQL_* / PG_* params)
   - Automatic Android (Pydroid 3 / Termux) offline SQLite fallback
@@ -15,8 +15,8 @@ from pathlib import Path
 
 APP_NAME = "سامانه جامع نگهداری و تعمیرات پیشگیرانه (PM)"
 APP_NAME_EN = "Comprehensive CMMS & Preventive Maintenance System"
-APP_VERSION = "0.0.0.4.2"
-RELEASE_DATE = "2026-12-28"
+APP_VERSION = "0.0.0.4.3"
+RELEASE_DATE = "2026-12-29"
 SESSION_DAYS_DEFAULT = 7
 SESSION_DAYS_REMEMBER = 30
 
