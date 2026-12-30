@@ -25,7 +25,7 @@ def build_em_body(params: dict[str, Any]) -> dict[str, Any]:
         "em_logs": MaintenanceRepository.list_em_logs(user=user),
         "assets": AssetsRepository.get_all_flat(user=user),
         "assets_tree": AssetsRepository.get_tree(user=user),
-        "personnel": PersonnelRepository.list_personnel(include_developer=False),
+        "personnel": PersonnelRepository.list_personnel(include_developer=False, actor_user=user),
         "spare_parts": [] if hide_parts else InventoryRepository.list_parts(user=user),
         "disciplines": [c for c in TECHNICAL_CATEGORIES if c != "سایر"],
         "attachments": StorageRepository.list_attachments(entity_type="em_log"),

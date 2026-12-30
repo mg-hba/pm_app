@@ -199,6 +199,12 @@ def current_jalali_ym() -> Tuple[int, int]:
     return jy, jm
 
 
+def today_jalali_ymd() -> Tuple[int, int, int]:
+    """Return current (jy, jm, jd) in Tehran timezone."""
+    d = current_tehran_date()
+    return gregorian_to_jalali(d.year, d.month, d.day)
+
+
 def jalali_month_bounds(jy: int, jm: int) -> Tuple[str, str]:
     """Return canonical Gregorian ISO (start_date, end_date) for a given Jalali year & month."""
     days = jalali_month_days(jy, jm)

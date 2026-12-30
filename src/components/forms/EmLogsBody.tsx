@@ -6,12 +6,13 @@ import type {
   CustomFieldDefinition,
   EmDispatchPreview,
   EmLog,
+  FormId,
   PersonnelMember,
   SparePart,
 } from '../../types/pm';
-import { DEFAULT_PREFS, formatDateTime, type UserLocalePrefs } from '../../i18n';
+import { canUserDo, DEFAULT_PREFS, formatDateTime, type UserLocalePrefs } from '../../i18n';
 import { getCurrentTehranDateTimeLocal } from '../../utils/jalali';
-import { JalaliDatePicker } from '../JalaliDatePicker';
+import { JalaliDatePicker, JalaliDateTimePicker } from '../JalaliDatePicker';
 import { SectionDataTools } from '../SectionDataTools';
 import { TreeBrowser } from '../TreeBrowser';
 
@@ -28,6 +29,7 @@ interface EmLogsBodyProps {
   hidePartsDetail?: boolean;
   prefillAssetId?: number | string | null;
   prefs?: UserLocalePrefs;
+  onOpenRelatedForm?: (formId: FormId, params?: Record<string, string | number>) => void;
   onRegisterSave: (fn: () => Promise<void>) => void;
   onRegisterCancel: (fn: () => void) => void;
   onNotifySaved: (msg: string) => void;
@@ -66,12 +68,17 @@ export function EmLogsBody({
   disciplines: propDisciplines = DEFAULT_DISCIPLINES,
   prefillAssetId,
   prefs = DEFAULT_PREFS,
+  onOpenRelatedForm,
   onRegisterSave,
   onRegisterCancel,
   onNotifySaved,
   onNotifyError,
   onDataMutated,
 }: EmLogsBodyProps) {
+  const canCreateEm = canUserDo(currentUser, 'em_logs', 'create');
+  const canEditEm = canUserDo(currentUser, 'em_logs', 'edit');
+  const canViewWorkOrders = canUserDo(currentUser, 'work_orders', 'view');
+
   const resolvedAssetsTree = useMemo(
     () => (propAssetsTree && propAssetsTree.length > 0 ? propAssetsTree : buildAssetsTreeFromFlat(assets)),
     [propAssetsTree, assets],
@@ -177,6 +184,10 @@ export function EmLogsBody({
 
   useEffect(() => {
     onRegisterSave(async () => {
+      if (!canCreateEm) {
+        onNotifyError('شما مجوز ثبت خرابی جدید در این بخش را ندارید.');
+        return;
+      }
       if (!title.trim()) {
         onNotifyError('شرح خرابی اضطراری را وارد کنید.');
         return;
@@ -281,6 +292,7 @@ export function EmLogsBody({
       <input ref={emFileRef} type="file" onChange={(e) => void handleUploadAttachment(e)} className="hidden" />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {canCreateEm && (
         <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
           <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
             ثبت توقف / خرابی اضطراری (محافظت‌شده از ثبت تکراری)
@@ -441,25 +453,15 @@ export function EmLogsBody({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <label className="block space-y-1">
-              <span>شروع توقف</span>
-              <input
-                type="datetime-local"
-                value={startedAt}
-                onChange={(e) => setStartedAt(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-              />
-            </label>
-            <label className="block space-y-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="block space-y-1">
+              <span>شروع توقف (تقویم شمسی و ساعت)</span>
+              <JalaliDateTimePicker value={startedAt} onChange={setStartedAt} prefs={prefs} showNowButton />
+            </div>
+            <div className="block space-y-1">
               <span>پایان توقف (در صورت رفع فوری)</span>
-              <input
-                type="datetime-local"
-                value={endedAt}
-                onChange={(e) => setEndedAt(e.target.value)}
-                className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-              />
-            </label>
+              <JalaliDateTimePicker value={endedAt} onChange={setEndedAt} prefs={prefs} showNowButton clearable />
+            </div>
           </div>
 
           <label className="block space-y-1">
@@ -502,8 +504,9 @@ export function EmLogsBody({
             </div>
           )}
         </div>
+        )}
 
-        <div className="lg:col-span-7 space-y-3">
+        <div className={`${canCreateEm ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-3`}>
           {logs.map((em) => {
             const isResolvingThis = resolvingId === em.id;
             return (
@@ -562,17 +565,34 @@ export function EmLogsBody({
                     {em.ended_at ? ` · پایان: ${formatDateTime(em.ended_at, prefs, true)}` : ''}
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUploadTargetId(em.id);
-                        emFileRef.current?.click();
-                      }}
-                      className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      + پیوست عکس/فایل ({attachments.filter((a) => a.entity_id === em.id).length})
-                    </button>
-                    {!em.ended_at && (
+                    {em.work_order_id && canViewWorkOrders && onOpenRelatedForm && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenRelatedForm('work_orders', {
+                            work_order_id: em.work_order_id!,
+                            em_log_id: em.id,
+                            asset_node_id: em.asset_node_id,
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium cursor-pointer"
+                      >
+                        دستور کار ({em.wo_number || `#${em.work_order_id}`}) و درخواست قطعه
+                      </button>
+                    )}
+                    {canEditEm && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUploadTargetId(em.id);
+                          emFileRef.current?.click();
+                        }}
+                        className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        + پیوست عکس/فایل ({attachments.filter((a) => a.entity_id === em.id).length})
+                      </button>
+                    )}
+                    {!em.ended_at && canEditEm && (
                       <button
                         type="button"
                         onClick={() => {
@@ -617,15 +637,10 @@ export function EmLogsBody({
                       فرم پایان توقف و ثبت در گزارش کار
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <label className="block space-y-1">
-                        <span>زمان پایان توقف</span>
-                        <input
-                          type="datetime-local"
-                          value={resEndedAt}
-                          onChange={(e) => setResEndedAt(e.target.value)}
-                          className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                        />
-                      </label>
+                      <div className="block space-y-1">
+                        <span>زمان پایان توقف (شمسی و ساعت)</span>
+                        <JalaliDateTimePicker value={resEndedAt} onChange={setResEndedAt} prefs={prefs} showNowButton />
+                      </div>
                       <label className="block space-y-1">
                         <span>مدت کار انجام‌شده (ساعت)</span>
                         <input

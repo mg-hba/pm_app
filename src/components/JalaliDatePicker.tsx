@@ -7,6 +7,8 @@ import {
   JALALI_WEEKDAYS_SHORT_FA,
   getCurrentJalaliYM,
   getCurrentTehranDateIso,
+  getCurrentTehranDateTimeLocal,
+  getCurrentTehranTimeHm,
   getGregorianWeekdayIndex,
   getJalaliWeekdayIndex,
   gregorianMonthDays,
@@ -27,6 +29,7 @@ interface JalaliDatePickerProps {
   placeholder?: string;
   className?: string;
   clearable?: boolean;
+  showNowButton?: boolean;
 }
 
 export function JalaliDatePicker({
@@ -38,6 +41,7 @@ export function JalaliDatePicker({
   placeholder,
   className = '',
   clearable = false,
+  showNowButton = true,
 }: JalaliDatePickerProps) {
   const isJalali = prefs.calendar !== 'gregorian';
   const containerRef = useRef<HTMLDivElement>(null);
@@ -197,8 +201,21 @@ export function JalaliDatePicker({
           title={isJalali ? 'انتخاب تاریخ شمسی' : 'Select Date'}
           className="px-2 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0 disabled:opacity-50 cursor-pointer"
         >
-          تقویم
+          {isJalali ? 'تقویم' : 'Cal'}
         </button>
+        {showNowButton && !disabled && (
+          <button
+            type="button"
+            onClick={() => {
+              onChange(getCurrentTehranDateIso());
+              setOpen(false);
+            }}
+            title={isJalali ? 'درج تاریخ لحظه‌ای امروز (تهران)' : 'Set current Tehran date'}
+            className="px-2 py-2 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 shrink-0 cursor-pointer"
+          >
+            {prefs.language === 'en' ? 'Now' : 'هم‌اکنون'}
+          </button>
+        )}
       </div>
 
       {open && !disabled && (
@@ -306,6 +323,93 @@ export function JalaliDatePicker({
             </div>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+interface JalaliDateTimePickerProps {
+  value: string;
+  onChange: (isoDateTime: string) => void;
+  prefs?: UserLocalePrefs;
+  disabled?: boolean;
+  required?: boolean;
+  className?: string;
+  clearable?: boolean;
+  showNowButton?: boolean;
+}
+
+export function JalaliDateTimePicker({
+  value,
+  onChange,
+  prefs = DEFAULT_PREFS,
+  disabled = false,
+  required = false,
+  className = '',
+  clearable = true,
+  showNowButton = true,
+}: JalaliDateTimePickerProps) {
+  const { datePart, timePart } = useMemo(() => {
+    const clean = toLatinDigits(String(value || '').trim());
+    if (!clean) return { datePart: '', timePart: '' };
+    const norm = clean.replace(' ', 'T');
+    const [dRaw, tRaw] = norm.split('T');
+    const dIso = /^\d{4}-\d{2}-\d{2}$/.test(dRaw) ? dRaw : jalaliToIso(dRaw);
+    const tMatch = String(tRaw || '').match(/^(\d{2}:\d{2})/);
+    return {
+      datePart: dIso,
+      timePart: tMatch ? tMatch[1] : '',
+    };
+  }, [value]);
+
+  const handleDateChange = (nextDate: string) => {
+    if (!nextDate) {
+      onChange('');
+      return;
+    }
+    const hm = timePart || getCurrentTehranTimeHm();
+    onChange(`${nextDate}T${hm}`);
+  };
+
+  const handleTimeChange = (nextTime: string) => {
+    const cleanTime = toLatinDigits(nextTime).slice(0, 5);
+    const baseDate = datePart || getCurrentTehranDateIso();
+    if (!cleanTime) {
+      onChange(datePart ? `${datePart}T00:00` : '');
+      return;
+    }
+    onChange(`${baseDate}T${cleanTime}`);
+  };
+
+  return (
+    <div className={`flex flex-wrap items-center gap-1.5 ${className}`}>
+      <JalaliDatePicker
+        value={datePart}
+        onChange={handleDateChange}
+        prefs={prefs}
+        disabled={disabled}
+        required={required}
+        clearable={clearable}
+        showNowButton={false}
+        className="flex-1 min-w-[145px]"
+      />
+      <input
+        type="time"
+        dir="ltr"
+        disabled={disabled}
+        value={timePart}
+        onChange={(e) => handleTimeChange(e.target.value)}
+        className="w-[96px] px-2 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono-tabular text-center disabled:opacity-60"
+      />
+      {showNowButton && !disabled && (
+        <button
+          type="button"
+          onClick={() => onChange(getCurrentTehranDateTimeLocal())}
+          title="درج تاریخ و ساعت لحظه‌ای تهران"
+          className="px-2.5 py-2 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 shrink-0 cursor-pointer"
+        >
+          {prefs.language === 'en' ? 'Now' : 'هم‌اکنون'}
+        </button>
       )}
     </div>
   );

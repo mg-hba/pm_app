@@ -126,7 +126,7 @@ const DICT: Record<AppLanguage, Record<string, string>> = {
   fa: {
     app_title: 'سامانه جامع نگهداری و تعمیرات پیشگیرانه',
     app_short: 'سامانه جامع PM',
-    version_badge: 'نسخه ۰.۰.۰.۴.۳',
+    version_badge: 'نسخه ۰.۰.۰.۵',
     dashboard: 'داشبورد شاخص‌ها',
     logout: 'خروج',
     notifications: 'اعلان‌ها',
@@ -146,7 +146,7 @@ const DICT: Record<AppLanguage, Record<string, string>> = {
   en: {
     app_title: 'Comprehensive CMMS & Preventive Maintenance',
     app_short: 'PM / CMMS',
-    version_badge: 'v0.0.0.4.3',
+    version_badge: 'v0.0.0.5',
     dashboard: 'Operations Dashboard',
     logout: 'Sign Out',
     notifications: 'Notifications',

@@ -357,6 +357,9 @@ def _preflight_sqlite_migrations(conn: Any) -> None:
             ("shift_code_id", "INTEGER REFERENCES shift_codes(id) ON DELETE SET NULL"),
             ("org_unit_id", "INTEGER REFERENCES org_units(id) ON DELETE SET NULL"),
             ("supervisor_id", "INTEGER REFERENCES personnel(id) ON DELETE SET NULL"),
+            ("permission_group_id", "INTEGER REFERENCES permission_groups(id) ON DELETE SET NULL"),
+            ("scoped_org_unit_ids", "TEXT NOT NULL DEFAULT '[]'"),
+            ("approval_chain_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("responsibilities", "TEXT DEFAULT ''"),
             ("discipline_scope", "TEXT NOT NULL DEFAULT 'همه'"),
             ("scoped_asset_ids", "TEXT NOT NULL DEFAULT '[]'"),
@@ -446,6 +449,9 @@ def _preflight_sqlite_migrations(conn: Any) -> None:
             ("em_log_id", "INTEGER REFERENCES em_logs(id) ON DELETE CASCADE"),
             ("work_order_id", "INTEGER REFERENCES work_orders(id) ON DELETE CASCADE"),
             ("asset_node_id", "INTEGER REFERENCES assets_tree(id) ON DELETE CASCADE"),
+            ("part_requisition_id", "INTEGER"),
+            ("purchase_request_id", "INTEGER"),
+            ("link_form", "TEXT NOT NULL DEFAULT ''"),
             ("disciplines_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("notification_role", "TEXT NOT NULL DEFAULT 'technician'"),
             ("is_read", "INTEGER NOT NULL DEFAULT 0"),
@@ -549,6 +555,12 @@ def _apply_migrations(conn: Any) -> None:
             ("personnel", "reset_code_hash", "ALTER TABLE personnel ADD COLUMN IF NOT EXISTS reset_code_hash TEXT DEFAULT ''"),
             ("personnel", "reset_code_expires_at", "ALTER TABLE personnel ADD COLUMN IF NOT EXISTS reset_code_expires_at TEXT DEFAULT ''"),
             ("personnel", "reset_issued_by", "ALTER TABLE personnel ADD COLUMN IF NOT EXISTS reset_issued_by INTEGER"),
+            ("personnel", "permission_group_id", "ALTER TABLE personnel ADD COLUMN IF NOT EXISTS permission_group_id INTEGER"),
+            ("personnel", "scoped_org_unit_ids", "ALTER TABLE personnel ADD COLUMN IF NOT EXISTS scoped_org_unit_ids TEXT NOT NULL DEFAULT '[]'"),
+            ("personnel", "approval_chain_json", "ALTER TABLE personnel ADD COLUMN IF NOT EXISTS approval_chain_json TEXT NOT NULL DEFAULT '[]'"),
+            ("notifications", "part_requisition_id", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS part_requisition_id INTEGER"),
+            ("notifications", "purchase_request_id", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS purchase_request_id INTEGER"),
+            ("notifications", "link_form", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link_form TEXT NOT NULL DEFAULT ''"),
         ]
         cols_cache: dict[str, set[str]] = {}
         for idx, (tbl, col, stmt) in enumerate(pg_col_guards):
@@ -697,10 +709,25 @@ def _apply_migrations(conn: Any) -> None:
     if not _column_exists(conn, "user_sessions", "session_overrides_json"):
         conn.execute("ALTER TABLE user_sessions ADD COLUMN session_overrides_json TEXT NOT NULL DEFAULT '{}'")
 
+    if not _column_exists(conn, "personnel", "permission_group_id"):
+        conn.execute("ALTER TABLE personnel ADD COLUMN permission_group_id INTEGER REFERENCES permission_groups(id) ON DELETE SET NULL")
+    if not _column_exists(conn, "personnel", "scoped_org_unit_ids"):
+        conn.execute("ALTER TABLE personnel ADD COLUMN scoped_org_unit_ids TEXT NOT NULL DEFAULT '[]'")
+    if not _column_exists(conn, "personnel", "approval_chain_json"):
+        conn.execute("ALTER TABLE personnel ADD COLUMN approval_chain_json TEXT NOT NULL DEFAULT '[]'")
+
+    if not _column_exists(conn, "notifications", "part_requisition_id"):
+        conn.execute("ALTER TABLE notifications ADD COLUMN part_requisition_id INTEGER")
+    if not _column_exists(conn, "notifications", "purchase_request_id"):
+        conn.execute("ALTER TABLE notifications ADD COLUMN purchase_request_id INTEGER")
+    if not _column_exists(conn, "notifications", "link_form"):
+        conn.execute("ALTER TABLE notifications ADD COLUMN link_form TEXT NOT NULL DEFAULT ''")
+
     conn.execute("CREATE INDEX IF NOT EXISTS idx_personnel_org_unit ON personnel(org_unit_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_personnel_approval ON personnel(approval_status)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_personnel_shift_code ON personnel(shift_code_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_personnel_supervisor ON personnel(supervisor_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_personnel_group ON personnel(permission_group_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_org_units_parent ON org_units(parent_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_org_units_division ON org_units(division)")
 
@@ -752,15 +779,7 @@ def init_database(force_reseed: bool = False) -> None:
                             write_db=False,
                         )
 
-                cnt_after = int(pg_conn.execute("SELECT COUNT(*) AS cnt FROM assets_tree").fetchone()["cnt"])
-                if cnt_after == 0:
-                    _seed_initial_data(pg_conn)
-
-                _seed_v2_defaults(pg_conn)
-                _seed_v3_defaults(pg_conn)
-                _seed_v4_defaults(pg_conn)
-                _seed_v41_defaults(pg_conn)
-                _seed_v42_defaults(pg_conn)
+                # Version 0.0.0.5+ policy: zero automatic default operational/shift seeding on init
                 _sync_version_records(pg_conn)
 
                 for tbl in MIGRATION_TABLE_ORDER:
@@ -801,16 +820,7 @@ def init_database(force_reseed: bool = False) -> None:
                 conn.executescript(fallback_sql)
 
             _apply_migrations(conn)
-
-            count_row = conn.execute("SELECT COUNT(*) AS cnt FROM assets_tree").fetchone()
-            if count_row["cnt"] == 0:
-                _seed_initial_data(conn)
-
-            _seed_v2_defaults(conn)
-            _seed_v3_defaults(conn)
-            _seed_v4_defaults(conn)
-            _seed_v41_defaults(conn)
-            _seed_v42_defaults(conn)
+            # Version 0.0.0.5+ policy: zero automatic default operational/shift seeding on init
             _sync_version_records(conn)
             conn.commit()
             _INITIALIZED = True
@@ -951,8 +961,8 @@ def _sync_version_records(conn: Any) -> None:
     )
     _upsert_version(
         conn,
-        APP_VERSION,
-        RELEASE_DATE,
+        "0.0.0.4.3",
+        "2026-12-29",
         "رفع کامل خطای ارتقای اسکیمای SQLite (error_signature) در Pydroid 3 / Termux و یکپارچه‌سازی لانچر 0.0.0.4.3",
         "افزودن مهاجرت پیش‌نیاز (Pre-Flight Migration) پیش از اجرای schema.sql در مسیر SQLite برای جلوگیری از خطای no such column روی پایگاه‌داده‌های ارتقایافته از نسخه‌های قبلی، ایمن‌سازی ستون‌ها و ایندکس‌های جدول app_logs و همگام‌سازی کامل لانچر main0.0.0.4.3.py.",
         [
@@ -960,6 +970,24 @@ def _sync_version_records(conn: Any) -> None:
             "ایمن‌سازی اجرای schema.sql روی دیتابیس‌های ارتقایافته در Pydroid 3، Termux و PythonAnywhere بدون خطای ایندکس یا تکراری‌بودن داده‌های قدیمی",
             "افزودن گاردهای غیرمخرب PostgreSQL برای ستون‌های جدید app_logs، asset_responsibilities و بازیابی رمز عبور",
             "ارتقای نقطه ورود یکپارچه به main0.0.0.4.3.py به‌همراه به‌روزرسانی مستندات و بیلد آماده dist/",
+        ],
+        "0.0.0.4.3.md",
+    )
+    _upsert_version(
+        conn,
+        APP_VERSION,
+        RELEASE_DATE,
+        "حذف داده‌های پیش‌فرض، ایزوله‌سازی سلسله‌مراتبی پرسنل، انباردار با اسناد شماره‌دار، امور اداری، زنجیره تایید چندمرحله‌ای و تقویم جلالی سراسری",
+        "ارتقا به نسخه 0.0.0.5 شامل حذف تزریق داده‌های پیش‌فرض و شیفت‌های از پیش تعیین‌شده، محدودسازی کامل دید و ویرایش به پرسنل و تجهیزات زیرمجموعه، دکمه‌های «هم‌اکنون» و تقویم جلالی در تمام فرم‌ها، انتقال رویدادهای پرسنلی، افزودن فرم‌های «انباردار» و «امور اداری»، درخواست قطعه از دستور کار تا تحویل انبار و فرم درخواست خرید با زنجیره تایید قابل پیکربندی و گروه‌های دسترسی.",
+        [
+            "حذف کامل تزریق داده‌های پیش‌فرض و شیفت‌های از پیش‌تعریف‌شده هنگام مقداردهی دیتابیس؛ تعریف شیفت‌ها و کدهای شیفت از صفر توسط کاربر",
+            "ایزوله‌سازی سخت‌گیرانه سلسله‌مراتبی پرسنل و واحدها و تجهیزات زیرمجموعه همراه با کنترل نمایش دکمه‌ها و عملیات بر اساس دسترسی هر کاربر",
+            "تقویم جلالی (شمسی) سراسری در فرم‌های خرابی اضطراری، توقفات، گزارش کار و تمام فرم‌ها به‌همراه دکمه لحظه‌ای «هم‌اکنون»",
+            "انتقال فرم‌های مرخصی، جایگزین، اضافه‌کار و کارکرد ماهانه از تنظیمات سازمان به «رویدادهای پرسنلی»",
+            "افزودن بخش و فرم جدید «انباردار» با اختیارات کامل انبار، ثبت تغییرات با شماره سند و انبارگردانی مجدد",
+            "افزودن بخش و فرم جدید «امور اداری» شامل کارتابل تایید مرخصی و اضافه‌کار، پرونده پرسنلی و تنظیمات اداری",
+            "گردش کار کامل خرابی ← دستور کار + قطعات BOM تجهیز ← درخواست قطعه ← تایید زنجیره‌ای ← تحویل انباردار و کسر موجودی + فرم درخواست خرید به انبار",
+            "افزودن «ایجاد دسترسی‌های گروهی» و تنظیم زنجیره تایید چندمرحله‌ای اختصاصی برای هر کاربر/گروه در بخش سازمان‌ها و پرسنل",
         ],
         f"{APP_VERSION}.md",
     )

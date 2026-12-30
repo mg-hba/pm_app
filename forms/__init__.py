@@ -11,6 +11,8 @@ from .em_form import register_em_form
 from .work_reports_form import register_work_reports_form
 from .personnel_form import register_personnel_form
 from .personal_events_form import register_personal_events_form
+from .storekeeper_form import register_storekeeper_form
+from .admin_affairs_form import register_admin_affairs_form
 from .integrations_form import register_integrations_form
 from .developer_form import register_developer_form
 from .guide_form import register_guide_form
@@ -26,6 +28,8 @@ def register_all_forms() -> None:
     register_work_reports_form()
     register_personnel_form()
     register_personal_events_form()
+    register_storekeeper_form()
+    register_admin_affairs_form()
     register_integrations_form()
     register_developer_form()
     register_guide_form()

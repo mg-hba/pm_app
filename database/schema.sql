@@ -225,6 +225,21 @@ CREATE TABLE IF NOT EXISTS shift_rotation_entries (
 
 CREATE INDEX IF NOT EXISTS idx_shift_rot_type_day ON shift_rotation_entries(shift_type_id, day_index);
 
+CREATE TABLE IF NOT EXISTS permission_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    description TEXT DEFAULT '',
+    target_role_id INTEGER REFERENCES org_roles(id) ON DELETE SET NULL,
+    permissions_json TEXT NOT NULL DEFAULT '{}',
+    scope_mode TEXT NOT NULL DEFAULT 'subordinate',
+    scoped_org_unit_ids TEXT NOT NULL DEFAULT '[]',
+    scoped_asset_ids TEXT NOT NULL DEFAULT '[]',
+    approval_chain_json TEXT NOT NULL DEFAULT '[]',
+    created_by INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS personnel (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     first_name TEXT NOT NULL,
@@ -235,9 +250,12 @@ CREATE TABLE IF NOT EXISTS personnel (
     shift_code_id INTEGER REFERENCES shift_codes(id) ON DELETE SET NULL,
     org_unit_id INTEGER REFERENCES org_units(id) ON DELETE SET NULL,
     supervisor_id INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+    permission_group_id INTEGER REFERENCES permission_groups(id) ON DELETE SET NULL,
     responsibilities TEXT DEFAULT '',
     discipline_scope TEXT NOT NULL DEFAULT 'همه',
+    scoped_org_unit_ids TEXT NOT NULL DEFAULT '[]',
     scoped_asset_ids TEXT NOT NULL DEFAULT '[]',
+    approval_chain_json TEXT NOT NULL DEFAULT '[]',
     hide_parts_detail INTEGER NOT NULL DEFAULT 0,
     phone TEXT DEFAULT '',
     username TEXT UNIQUE,
@@ -260,6 +278,7 @@ CREATE TABLE IF NOT EXISTS personnel (
 
 CREATE INDEX IF NOT EXISTS idx_personnel_role ON personnel(role_id);
 CREATE INDEX IF NOT EXISTS idx_personnel_shift ON personnel(shift_id);
+CREATE INDEX IF NOT EXISTS idx_personnel_group ON personnel(permission_group_id);
 
 CREATE TABLE IF NOT EXISTS user_permission_overrides (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -368,6 +387,9 @@ CREATE TABLE IF NOT EXISTS notifications (
     em_log_id INTEGER REFERENCES em_logs(id) ON DELETE CASCADE,
     work_order_id INTEGER REFERENCES work_orders(id) ON DELETE CASCADE,
     asset_node_id INTEGER REFERENCES assets_tree(id) ON DELETE CASCADE,
+    part_requisition_id INTEGER,
+    purchase_request_id INTEGER,
+    link_form TEXT DEFAULT '',
     title TEXT NOT NULL,
     message TEXT NOT NULL,
     disciplines_json TEXT NOT NULL DEFAULT '[]',
@@ -478,6 +500,144 @@ CREATE TABLE IF NOT EXISTS api_keys (
     is_active INTEGER NOT NULL DEFAULT 1,
     last_used_at TEXT DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS personnel_dossiers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    personnel_id INTEGER NOT NULL UNIQUE REFERENCES personnel(id) ON DELETE CASCADE,
+    national_code TEXT DEFAULT '',
+    insurance_no TEXT DEFAULT '',
+    contract_type TEXT NOT NULL DEFAULT 'تمام‌وقت',
+    hire_date TEXT DEFAULT '',
+    education TEXT DEFAULT '',
+    job_grade TEXT DEFAULT '',
+    bank_account TEXT DEFAULT '',
+    emergency_contact TEXT DEFAULT '',
+    admin_notes TEXT DEFAULT '',
+    disciplinary_notes TEXT DEFAULT '',
+    updated_by INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS warehouse_documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_number TEXT NOT NULL UNIQUE,
+    doc_type TEXT NOT NULL DEFAULT 'adjust',
+    ref_type TEXT DEFAULT '',
+    ref_id INTEGER,
+    title TEXT NOT NULL DEFAULT '',
+    notes TEXT DEFAULT '',
+    created_by INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+    created_by_name TEXT DEFAULT '',
+    doc_date TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_wh_doc_type ON warehouse_documents(doc_type);
+CREATE INDEX IF NOT EXISTS idx_wh_doc_date ON warehouse_documents(doc_date);
+
+CREATE TABLE IF NOT EXISTS warehouse_document_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    document_id INTEGER NOT NULL REFERENCES warehouse_documents(id) ON DELETE CASCADE,
+    spare_part_id INTEGER NOT NULL REFERENCES spare_parts(id) ON DELETE CASCADE,
+    qty_before REAL NOT NULL DEFAULT 0,
+    qty_delta REAL NOT NULL DEFAULT 0,
+    qty_after REAL NOT NULL DEFAULT 0,
+    unit_cost REAL NOT NULL DEFAULT 0,
+    notes TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_wh_doc_items_doc ON warehouse_document_items(document_id);
+CREATE INDEX IF NOT EXISTS idx_wh_doc_items_part ON warehouse_document_items(spare_part_id);
+
+CREATE TABLE IF NOT EXISTS warehouse_audits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    audit_number TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'submitted',
+    doc_number TEXT DEFAULT '',
+    notes TEXT DEFAULT '',
+    conducted_by INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+    conducted_by_name TEXT DEFAULT '',
+    audited_at TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS warehouse_audit_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    audit_id INTEGER NOT NULL REFERENCES warehouse_audits(id) ON DELETE CASCADE,
+    spare_part_id INTEGER NOT NULL REFERENCES spare_parts(id) ON DELETE CASCADE,
+    system_qty REAL NOT NULL DEFAULT 0,
+    counted_qty REAL NOT NULL DEFAULT 0,
+    variance_qty REAL NOT NULL DEFAULT 0,
+    reason TEXT DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_wh_audit_items_audit ON warehouse_audit_items(audit_id);
+
+CREATE TABLE IF NOT EXISTS part_requisitions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    req_number TEXT NOT NULL UNIQUE,
+    work_order_id INTEGER REFERENCES work_orders(id) ON DELETE SET NULL,
+    em_log_id INTEGER REFERENCES em_logs(id) ON DELETE SET NULL,
+    asset_node_id INTEGER NOT NULL REFERENCES assets_tree(id) ON DELETE CASCADE,
+    spare_part_id INTEGER NOT NULL REFERENCES spare_parts(id) ON DELETE CASCADE,
+    requested_qty REAL NOT NULL DEFAULT 1,
+    delivered_qty REAL NOT NULL DEFAULT 0,
+    requester_id INTEGER NOT NULL REFERENCES personnel(id) ON DELETE CASCADE,
+    requester_name TEXT DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'normal',
+    notes TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    current_stage_index INTEGER NOT NULL DEFAULT 0,
+    approval_steps_json TEXT NOT NULL DEFAULT '[]',
+    warehouse_doc_id INTEGER REFERENCES warehouse_documents(id) ON DELETE SET NULL,
+    delivered_by INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+    delivered_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_part_req_status ON part_requisitions(status);
+CREATE INDEX IF NOT EXISTS idx_part_req_wo ON part_requisitions(work_order_id);
+CREATE INDEX IF NOT EXISTS idx_part_req_requester ON part_requisitions(requester_id);
+
+CREATE TABLE IF NOT EXISTS purchase_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pr_number TEXT NOT NULL UNIQUE,
+    spare_part_id INTEGER REFERENCES spare_parts(id) ON DELETE SET NULL,
+    part_code TEXT DEFAULT '',
+    part_name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'مکانیکی',
+    unit TEXT NOT NULL DEFAULT 'عدد',
+    requested_qty REAL NOT NULL DEFAULT 1,
+    received_qty REAL NOT NULL DEFAULT 0,
+    estimated_unit_cost REAL NOT NULL DEFAULT 0,
+    vendor_name TEXT DEFAULT '',
+    asset_node_id INTEGER REFERENCES assets_tree(id) ON DELETE SET NULL,
+    part_requisition_id INTEGER REFERENCES part_requisitions(id) ON DELETE SET NULL,
+    requester_id INTEGER NOT NULL REFERENCES personnel(id) ON DELETE CASCADE,
+    requester_name TEXT DEFAULT '',
+    urgency TEXT NOT NULL DEFAULT 'normal',
+    justification TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    current_stage_index INTEGER NOT NULL DEFAULT 0,
+    approval_steps_json TEXT NOT NULL DEFAULT '[]',
+    warehouse_doc_id INTEGER REFERENCES warehouse_documents(id) ON DELETE SET NULL,
+    received_by INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+    received_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_purchase_req_status ON purchase_requests(status);
+CREATE INDEX IF NOT EXISTS idx_purchase_req_requester ON purchase_requests(requester_id);
+
+CREATE TABLE IF NOT EXISTS system_settings (
+    setting_key TEXT PRIMARY KEY,
+    setting_json TEXT NOT NULL DEFAULT '{}',
+    updated_by INTEGER,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS system_versions (

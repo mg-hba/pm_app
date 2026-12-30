@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/client';
-import { DEFAULT_PREFS, formatDate, type UserLocalePrefs } from '../../i18n';
+import { canUserDo, DEFAULT_PREFS, formatDate, formatDigits, type UserLocalePrefs } from '../../i18n';
 import type {
   ActionTemplateItem,
   AssetNode,
   AssetResponsibility,
   ConsumedPartRef,
+  EmLog,
   EquipmentTypeItem,
+  FormId,
+  PartRequisitionItem,
   PersonnelMember,
   PmSchedule,
+  PurchaseRequestItem,
   SparePart,
   WorkOrder,
 } from '../../types/pm';
@@ -26,10 +30,16 @@ interface WorkOrdersBodyProps {
   assetsTree?: AssetNode[];
   personnel?: PersonnelMember[];
   spareParts: SparePart[];
+  emLogs?: EmLog[];
+  initialPartRequisitions?: PartRequisitionItem[];
+  initialPurchaseRequests?: PurchaseRequestItem[];
   currentUser?: PersonnelMember | null;
   prefs?: UserLocalePrefs;
   prefillAssetId?: number | string | null;
+  prefillWorkOrderId?: number | string | null;
+  prefillEmLogId?: number | string | null;
   hidePartsDetail?: boolean;
+  onOpenRelatedForm?: (formId: FormId, params?: Record<string, string | number>) => void;
   onRegisterSave: (fn: () => Promise<void>) => void;
   onRegisterCancel: (fn: () => void) => void;
   onNotifySaved: (msg: string) => void;
@@ -57,16 +67,33 @@ export function WorkOrdersBody({
   assetsTree: propAssetsTree,
   personnel: initialPersonnel = [],
   spareParts,
+  emLogs = [],
+  initialPartRequisitions = [],
+  initialPurchaseRequests = [],
   currentUser = null,
   prefs = DEFAULT_PREFS,
   prefillAssetId,
+  prefillWorkOrderId,
+  prefillEmLogId,
   hidePartsDetail = false,
+  onOpenRelatedForm,
   onRegisterSave,
   onRegisterCancel,
   onNotifySaved,
   onNotifyError,
   onDataMutated,
 }: WorkOrdersBodyProps) {
+  const canCreateWo = canUserDo(currentUser, 'work_orders', 'create');
+  const canEditWo = canUserDo(currentUser, 'work_orders', 'edit');
+  const canDeleteWo = canUserDo(currentUser, 'work_orders', 'delete');
+  const canRequestParts =
+    !hidePartsDetail &&
+    (canCreateWo ||
+      canEditWo ||
+      canUserDo(currentUser, 'storekeeper', 'create') ||
+      canUserDo(currentUser, 'spare_parts', 'create'));
+  const canViewStorekeeper = canUserDo(currentUser, 'storekeeper', 'view');
+
   const resolvedAssetsTree = useMemo(
     () => (propAssetsTree && propAssetsTree.length > 0 ? propAssetsTree : buildAssetsTreeFromFlat(assets)),
     [propAssetsTree, assets],
@@ -77,7 +104,38 @@ export function WorkOrdersBody({
   const [schedules, setSchedules] = useState<PmSchedule[]>(initialSchedules);
   const [actionTemplates, setActionTemplates] = useState<ActionTemplateItem[]>(initialActionTemplates);
   const [personnelList, setPersonnelList] = useState<PersonnelMember[]>(initialPersonnel);
+  const [partRequisitions, setPartRequisitions] = useState<PartRequisitionItem[]>(initialPartRequisitions);
+  const [purchaseRequests, setPurchaseRequests] = useState<PurchaseRequestItem[]>(initialPurchaseRequests);
   const [statusFilter, setStatusFilter] = useState<string>('all');
+
+  const initialSelectedWoId = useMemo(() => {
+    const byId = Number(prefillWorkOrderId);
+    if (byId && initialWorkOrders.some((w) => w.id === byId)) return byId;
+    const byEm = Number(prefillEmLogId);
+    if (byEm) {
+      const found = initialWorkOrders.find((w) => w.em_log_id === byEm);
+      if (found) return found.id;
+    }
+    return initialWorkOrders[0]?.id ?? null;
+  }, [prefillWorkOrderId, prefillEmLogId, initialWorkOrders]);
+
+  const [selectedWoId, setSelectedWoId] = useState<number | null>(initialSelectedWoId);
+  const [reqPartId, setReqPartId] = useState<number | ''>('');
+  const [reqQty, setReqQty] = useState<number>(1);
+  const [reqPriority, setReqPriority] = useState<'normal' | 'urgent' | 'critical'>('normal');
+  const [reqNotes, setReqNotes] = useState('');
+  const [reqSubmitting, setReqSubmitting] = useState(false);
+
+  // Inline Purchase Request modal/panel for missing/low-stock part
+  const [showPurchaseBox, setShowPurchaseBox] = useState(false);
+  const [purPartName, setPurPartName] = useState('');
+  const [purPartCode, setPurPartCode] = useState('');
+  const [purQty, setPurQty] = useState<number>(1);
+  const [purUnit, setPurUnit] = useState('عدد');
+  const [purUrgency, setPurUrgency] = useState<'normal' | 'urgent' | 'critical'>('urgent');
+  const [purJustification, setPurJustification] = useState('');
+  const [purLinkedPartId, setPurLinkedPartId] = useState<number | null>(null);
+  const [purLinkedReqId, setPurLinkedReqId] = useState<number | null>(null);
 
   const defaultAssetId = Number(prefillAssetId) || assets.find((a) => a.level >= 3)?.id || assets[0]?.id || 1;
 
@@ -136,14 +194,18 @@ export function WorkOrdersBody({
   }, [woAssetId]);
 
   const refreshLists = async () => {
-    const [woRes, pmRes, tplRes] = await Promise.all([
+    const [woRes, pmRes, tplRes, reqRes, purRes] = await Promise.all([
       api.listWorkOrders(statusFilter),
       api.listPmSchedules(),
       api.listActionTemplates(),
+      hidePartsDetail ? Promise.resolve({ items: [] as PartRequisitionItem[] }) : api.listPartRequisitions(),
+      hidePartsDetail ? Promise.resolve({ items: [] as PurchaseRequestItem[] }) : api.listPurchaseRequests(),
     ]);
     setWorkOrders(woRes.items);
     setSchedules(pmRes.items);
     setActionTemplates(tplRes.items);
+    setPartRequisitions(reqRes.items);
+    setPurchaseRequests(purRes.items);
   };
 
   useEffect(() => {
@@ -152,6 +214,10 @@ export function WorkOrdersBody({
 
   useEffect(() => {
     onRegisterSave(async () => {
+      if (!canCreateWo) {
+        onNotifyError('شما مجوز ثبت مورد جدید در بخش دستور کار را ندارید.');
+        return;
+      }
       if (tab === 'work_orders') {
         if (!woTitle.trim()) {
           onNotifyError('عنوان دستور کار را وارد کنید.');
@@ -290,6 +356,99 @@ export function WorkOrdersBody({
     );
   };
 
+  const selectedWo = useMemo(
+    () => workOrders.find((w) => w.id === selectedWoId) ?? workOrders[0] ?? null,
+    [workOrders, selectedWoId],
+  );
+
+  const selectedWoEm = useMemo(
+    () => (selectedWo?.em_log_id ? emLogs.find((e) => e.id === selectedWo.em_log_id) ?? null : null),
+    [selectedWo, emLogs],
+  );
+
+  const selectedWoParts = useMemo(() => {
+    if (!selectedWo || hidePartsDetail) return [];
+    const direct = spareParts.filter((sp) => sp.asset_node_id === selectedWo.asset_node_id);
+    return direct.length > 0 ? direct : spareParts;
+  }, [selectedWo, spareParts, hidePartsDetail]);
+
+  const selectedWoRequisitions = useMemo(
+    () => (selectedWo ? partRequisitions.filter((r) => r.work_order_id === selectedWo.id) : []),
+    [selectedWo, partRequisitions],
+  );
+
+  const handleCreateRequisition = async (partId?: number) => {
+    if (!selectedWo) return;
+    const pid = partId || Number(reqPartId);
+    if (!pid) {
+      onNotifyError('ابتدا قطعه مورد نیاز تجهیز را انتخاب کنید.');
+      return;
+    }
+    setReqSubmitting(true);
+    try {
+      const res = await api.createPartRequisition({
+        asset_node_id: selectedWo.asset_node_id,
+        spare_part_id: pid,
+        requested_qty: reqQty || 1,
+        work_order_id: selectedWo.id,
+        em_log_id: selectedWo.em_log_id ?? null,
+        priority: reqPriority,
+        notes: reqNotes.trim() || `درخواست برای دستور کار ${selectedWo.wo_number}`,
+      });
+      setReqNotes('');
+      setReqQty(1);
+      await refreshLists();
+      onDataMutated();
+      onNotifySaved(`درخواست قطعه ${res.item.req_number} ثبت و در مسیر تایید سلسله‌مراتبی/انبار قرار گرفت.`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت درخواست قطعه');
+    } finally {
+      setReqSubmitting(false);
+    }
+  };
+
+  const handleReviewReq = async (reqId: number, decision: 'approve' | 'reject') => {
+    try {
+      await api.reviewPartRequisition(reqId, decision, '');
+      await refreshLists();
+      onDataMutated();
+      onNotifySaved(decision === 'approve' ? 'مرحله تایید درخواست قطعه انجام شد.' : 'درخواست قطعه رد شد.');
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در بررسی درخواست قطعه');
+    }
+  };
+
+  const handleSubmitPurchaseRequest = async () => {
+    if (!purPartName.trim()) {
+      onNotifyError('نام قطعه یا کالای درخواستی برای خرید را وارد کنید.');
+      return;
+    }
+    try {
+      const res = await api.createPurchaseRequest({
+        spare_part_id: purLinkedPartId,
+        part_code: purPartCode.trim(),
+        part_name: purPartName.trim(),
+        unit: purUnit.trim() || 'عدد',
+        requested_qty: purQty || 1,
+        asset_node_id: selectedWo?.asset_node_id ?? null,
+        part_requisition_id: purLinkedReqId,
+        urgency: purUrgency,
+        justification: purJustification.trim() || (selectedWo ? `مورد نیاز برای ${selectedWo.wo_number}` : ''),
+      });
+      setShowPurchaseBox(false);
+      setPurPartName('');
+      setPurPartCode('');
+      setPurJustification('');
+      setPurLinkedPartId(null);
+      setPurLinkedReqId(null);
+      await refreshLists();
+      onDataMutated();
+      onNotifySaved(`درخواست خرید ${res.item.pr_number} ثبت و به چرخه تایید ارسال شد.`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت درخواست خرید');
+    }
+  };
+
   const createWoFromSchedule = async (pm: PmSchedule) => {
     await api.createWorkOrder({
       asset_node_id: pm.asset_node_id,
@@ -377,6 +536,7 @@ export function WorkOrdersBody({
       {/* TAB 1: Work Orders + TreeBrowser + Dynamic Personnel Assignee */}
       {tab === 'work_orders' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {canCreateWo && (
           <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
             <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">ایجاد دستور کار جدید</h4>
 
@@ -595,53 +755,406 @@ export function WorkOrdersBody({
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
             />
           </div>
+          )}
 
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-900">
-            <table className="w-full">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 px-3 text-right font-medium">شماره</th>
-                  <th className="py-2.5 px-3 text-right font-medium">عنوان / تجهیز</th>
-                  <th className="py-2.5 px-3 text-right font-medium">مسئول / موعد</th>
-                  <th className="py-2.5 px-3 text-right font-medium">وضعیت</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {workOrders.map((wo) => (
-                  <tr key={wo.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
-                      {wo.wo_number}
-                      <div className="text-[11px] text-slate-400">{wo.wo_type}</div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="font-medium text-slate-900 dark:text-slate-100">{wo.title}</div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {wo.asset_name} ({wo.equipment_type || 'عمومی'})
-                        {wo.selected_actions?.length ? ` · ${wo.selected_actions.length} اقدام انتخابی` : ''}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
-                      <div>{wo.assigned_to || '—'}</div>
-                      <div className="font-mono-tabular text-[11px] text-slate-400">
-                        {formatDate(wo.due_date, prefs)}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <select
-                        value={wo.status}
-                        onChange={(e) => void handleStatusChange(wo.id, e.target.value)}
-                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
-                      >
-                        <option value="open">باز</option>
-                        <option value="in_progress">در حال انجام</option>
-                        <option value="completed">تکمیل‌شده</option>
-                        <option value="cancelled">لغو</option>
-                      </select>
-                    </td>
+          <div className={`${canCreateWo ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-4`}>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-900">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-3 text-right font-medium">شماره</th>
+                    <th className="py-2.5 px-3 text-right font-medium">عنوان / تجهیز</th>
+                    <th className="py-2.5 px-3 text-right font-medium">مسئول / موعد</th>
+                    <th className="py-2.5 px-3 text-right font-medium">وضعیت</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {workOrders.map((wo) => {
+                    const isSel = selectedWo?.id === wo.id;
+                    return (
+                      <tr
+                        key={wo.id}
+                        onClick={() => setSelectedWoId(wo.id)}
+                        className={`cursor-pointer transition-colors ${
+                          isSel
+                            ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }`}
+                      >
+                        <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
+                          {wo.wo_number}
+                          <div className="text-[11px] text-slate-400">{wo.wo_type}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">{wo.title}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {wo.asset_name} ({wo.equipment_type || 'عمومی'})
+                            {wo.selected_actions?.length ? ` · ${wo.selected_actions.length} اقدام انتخابی` : ''}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
+                          <div>{wo.assigned_to || '—'}</div>
+                          <div className="font-mono-tabular text-[11px] text-slate-400">
+                            {formatDate(wo.due_date, prefs)}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
+                          {canEditWo ? (
+                            <select
+                              value={wo.status}
+                              onChange={(e) => void handleStatusChange(wo.id, e.target.value)}
+                              className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                            >
+                              <option value="open">باز</option>
+                              <option value="in_progress">در حال انجام</option>
+                              <option value="completed">تکمیل‌شده</option>
+                              <option value="cancelled">لغو</option>
+                            </select>
+                          ) : (
+                            <span className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px]">
+                              {wo.status === 'completed'
+                                ? 'تکمیل‌شده'
+                                : wo.status === 'in_progress'
+                                  ? 'در حال انجام'
+                                  : wo.status === 'cancelled'
+                                    ? 'لغو'
+                                    : 'باز'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Selected Work Order Detail + Linked EM + Equipment Spare Parts + Part Requisitions & Purchase Request */}
+            {selectedWo && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+                  <div>
+                    <div className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                      پرونده دستور کار <span className="font-mono-tabular">{selectedWo.wo_number}</span> —{' '}
+                      {selectedWo.title}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      تجهیز: <strong>{selectedWo.asset_name}</strong> ({selectedWo.asset_code}) · مسئول:{' '}
+                      {selectedWo.assigned_to || '—'}
+                      {selectedWoEm ? ` · مرتبط با توقف EM: ${selectedWoEm.title}` : ''}
+                    </div>
+                  </div>
+                  {canViewStorekeeper && onOpenRelatedForm && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRelatedForm('storekeeper', { tab: 'requisitions' })}
+                      className="px-2.5 py-1 rounded-lg border border-blue-600 text-blue-700 dark:text-blue-400 text-[11px] cursor-pointer"
+                    >
+                      باز کردن کارتابل انباردار
+                    </button>
+                  )}
+                </div>
+
+                {selectedWo.description && (
+                  <div className="rounded-lg bg-slate-50 dark:bg-slate-950/50 p-2.5 text-slate-700 dark:text-slate-300 whitespace-pre-line">
+                    {selectedWo.description}
+                  </div>
+                )}
+
+                {selectedWo.consumed_parts && selectedWo.consumed_parts.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="font-semibold text-slate-800 dark:text-slate-200">
+                      قطعات تحویلی / مصرف‌شده در این دستور کار:
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedWo.consumed_parts.map((cp, i) => (
+                        <span
+                          key={`${cp.part_id}-${i}`}
+                          className="px-2.5 py-1 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/30 text-[11px]"
+                        >
+                          {cp.part_name} × {formatDigits(cp.qty, prefs.digits)}
+                          {cp.doc_number ? ` (سند ${cp.doc_number})` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!hidePartsDetail && (
+                  <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100">
+                        قطعات یدکی تجهیز و ثبت درخواست قطعه به انباردار ({selectedWoParts.length})
+                      </span>
+                      {canRequestParts && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowPurchaseBox((v) => !v);
+                            setPurLinkedPartId(null);
+                            setPurLinkedReqId(null);
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-amber-500 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-[11px] font-medium cursor-pointer"
+                        >
+                          + فرم درخواست خرید به انبار
+                        </button>
+                      )}
+                    </div>
+
+                    {canRequestParts && (
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3">
+                        <label className="sm:col-span-5 block space-y-1">
+                          <span>انتخاب قطعه تجهیز / انبار *</span>
+                          <select
+                            value={reqPartId}
+                            onChange={(e) => setReqPartId(e.target.value ? Number(e.target.value) : '')}
+                            className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          >
+                            <option value="">انتخاب قطعه...</option>
+                            {selectedWoParts.map((sp) => (
+                              <option key={sp.id} value={sp.id}>
+                                {sp.name} ({sp.part_code}) · موجودی: {sp.quantity} {sp.unit}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="sm:col-span-2 block space-y-1">
+                          <span>تعداد</span>
+                          <input
+                            type="number"
+                            min={1}
+                            value={reqQty}
+                            onChange={(e) => setReqQty(Number(e.target.value) || 1)}
+                            className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
+                          />
+                        </label>
+                        <label className="sm:col-span-2 block space-y-1">
+                          <span>اولویت</span>
+                          <select
+                            value={reqPriority}
+                            onChange={(e) => setReqPriority(e.target.value as typeof reqPriority)}
+                            className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          >
+                            <option value="normal">عادی</option>
+                            <option value="urgent">فوری</option>
+                            <option value="critical">اضطراری</option>
+                          </select>
+                        </label>
+                        <div className="sm:col-span-3">
+                          <button
+                            type="button"
+                            disabled={reqSubmitting}
+                            onClick={() => void handleCreateRequisition()}
+                            className="w-full py-1.5 px-3 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {reqSubmitting ? 'در حال ثبت...' : 'ثبت درخواست قطعه'}
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={reqNotes}
+                          onChange={(e) => setReqNotes(e.target.value)}
+                          placeholder="توضیح یا کد فنی مورد نیاز..."
+                          className="sm:col-span-12 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </div>
+                    )}
+
+                    {/* Quick shortage purchase form */}
+                    {showPurchaseBox && canRequestParts && (
+                      <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/40 dark:bg-amber-950/20 p-3 space-y-2">
+                        <div className="font-semibold text-amber-900 dark:text-amber-200">
+                          فرم درخواست خرید کالا به انبار (تایید سلسله‌مراتبی و تحویل به انباردار)
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                          <input
+                            type="text"
+                            value={purPartName}
+                            onChange={(e) => setPurPartName(e.target.value)}
+                            placeholder="نام قطعه / کالا *"
+                            className="sm:col-span-2 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                          <input
+                            type="text"
+                            value={purPartCode}
+                            onChange={(e) => setPurPartCode(e.target.value)}
+                            placeholder="کد فنی (اختیاری)"
+                            className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
+                          />
+                          <div className="flex gap-1">
+                            <input
+                              type="number"
+                              min={1}
+                              value={purQty}
+                              onChange={(e) => setPurQty(Number(e.target.value) || 1)}
+                              className="w-16 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
+                            />
+                            <input
+                              type="text"
+                              value={purUnit}
+                              onChange={(e) => setPurUnit(e.target.value)}
+                              placeholder="واحد"
+                              className="flex-1 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={purUrgency}
+                            onChange={(e) => setPurUrgency(e.target.value as typeof purUrgency)}
+                            className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          >
+                            <option value="normal">فوریت عادی</option>
+                            <option value="urgent">فوری</option>
+                            <option value="critical">توقف خط (بحرانی)</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={purJustification}
+                            onChange={(e) => setPurJustification(e.target.value)}
+                            placeholder="دلیل نیاز و توضیح جهت تایید مدیران..."
+                            className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleSubmitPurchaseRequest()}
+                            className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                          >
+                            ارسال درخواست خرید
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Equipment Spare Parts BOM cards with shortage quick buttons */}
+                    {selectedWoParts.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto">
+                        {selectedWoParts.map((sp) => (
+                          <div
+                            key={sp.id}
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center justify-between gap-2 bg-slate-50/40 dark:bg-slate-950/30"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium truncate">{sp.name}</div>
+                              <div className="text-[11px] font-mono-tabular text-slate-500">
+                                {sp.part_code} · موجودی: {formatDigits(sp.quantity, prefs.digits)} {sp.unit}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {canRequestParts && sp.quantity > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCreateRequisition(sp.id)}
+                                  className="px-2 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] cursor-pointer"
+                                >
+                                  درخواست
+                                </button>
+                              )}
+                              {canRequestParts && sp.quantity <= sp.min_stock && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPurLinkedPartId(sp.id);
+                                    setPurPartName(sp.name);
+                                    setPurPartCode(sp.part_code);
+                                    setPurUnit(sp.unit);
+                                    setShowPurchaseBox(true);
+                                  }}
+                                  className="px-2 py-1 rounded border border-amber-500 text-amber-700 dark:text-amber-300 text-[10px] cursor-pointer"
+                                >
+                                  خرید
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Work Order Part Requisitions & Multi-Stage Status */}
+                    {selectedWoRequisitions.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="font-semibold text-slate-800 dark:text-slate-200">
+                          درخواست‌های قطعه ثبت‌شده برای این دستور کار ({selectedWoRequisitions.length})
+                        </div>
+                        {selectedWoRequisitions.map((req) => (
+                          <div
+                            key={req.id}
+                            className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="font-mono-tabular font-semibold">{req.req_number}</span> ·{' '}
+                                <strong>{req.part_name}</strong> ({formatDigits(req.requested_qty, prefs.digits)}{' '}
+                                {req.part_unit || 'عدد'})
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px]">
+                                  {req.status === 'delivered'
+                                    ? `تحویل شد (${req.warehouse_doc_number || ''})`
+                                    : req.status === 'ready_for_store'
+                                      ? 'تایید کامل · در صف تحویل انباردار'
+                                      : req.status === 'rejected'
+                                        ? 'ردشده'
+                                        : 'در انتظار تایید سلسله‌مراتب'}
+                                </span>
+                                {req.can_approve_current_stage && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleReviewReq(req.id, 'approve')}
+                                      className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] cursor-pointer"
+                                    >
+                                      تایید مرحله
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleReviewReq(req.id, 'reject')}
+                                      className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] cursor-pointer"
+                                    >
+                                      رد
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                            {req.approval_steps.length > 0 && (
+                              <div className="flex flex-wrap gap-1 text-[10px]">
+                                {req.approval_steps.map((st) => (
+                                  <span
+                                    key={st.order}
+                                    className={`px-2 py-0.5 rounded border ${
+                                      st.status === 'approved'
+                                        ? 'border-emerald-300 text-emerald-700 dark:text-emerald-300'
+                                        : st.status === 'rejected'
+                                          ? 'border-red-300 text-red-700 dark:text-red-300'
+                                          : 'border-slate-300 text-slate-500'
+                                    }`}
+                                  >
+                                    {st.order}. {st.stage_title} (
+                                    {st.actor_name || st.candidate_names.join(' / ') || 'مدیر'})
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {purchaseRequests.filter((pu) => pu.asset_node_id === selectedWo.asset_node_id).length > 0 && (
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        تعداد درخواست خرید مرتبط با این تجهیز:{' '}
+                        {formatDigits(
+                          purchaseRequests.filter((pu) => pu.asset_node_id === selectedWo.asset_node_id).length,
+                          prefs.digits,
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -649,6 +1162,7 @@ export function WorkOrdersBody({
       {/* TAB 2: PM Schedules with TreeBrowser & Personnel Selector */}
       {tab === 'pm_schedules' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {canCreateWo && (
           <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
             <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">تعریف برنامه دوره‌ای PM</h4>
 
@@ -729,8 +1243,9 @@ export function WorkOrdersBody({
               />
             </label>
           </div>
+          )}
 
-          <div className="lg:col-span-7 space-y-3">
+          <div className={`${canCreateWo ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-3`}>
             {schedules.map((pm) => (
               <div
                 key={pm.id}
@@ -748,13 +1263,15 @@ export function WorkOrdersBody({
                     </div>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void createWoFromSchedule(pm)}
-                  className="px-3 py-1.5 rounded-lg border border-blue-600 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 whitespace-nowrap cursor-pointer"
-                >
-                  صدور دستور کار
-                </button>
+                {canCreateWo && (
+                  <button
+                    type="button"
+                    onClick={() => void createWoFromSchedule(pm)}
+                    className="px-3 py-1.5 rounded-lg border border-blue-600 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 whitespace-nowrap cursor-pointer"
+                  >
+                    صدور دستور کار
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -764,6 +1281,7 @@ export function WorkOrdersBody({
       {/* TAB 3: Default Actions Library per Equipment Type */}
       {tab === 'action_templates' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {canCreateWo && (
           <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
             <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
               افزودن اقدام پیش‌فرض به نوع تجهیز
@@ -815,15 +1333,16 @@ export function WorkOrdersBody({
               />
             </label>
           </div>
+          )}
 
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-900">
+          <div className={`${canCreateWo ? 'lg:col-span-7' : 'lg:col-span-12'} rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-900`}>
             <table className="w-full">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                   <th className="py-2.5 px-3 text-right font-medium">نوع تجهیز</th>
                   <th className="py-2.5 px-3 text-right font-medium">اقدام پیش‌فرض</th>
                   <th className="py-2.5 px-3 text-left font-medium">زمان</th>
-                  <th className="py-2.5 px-3 text-center font-medium">حذف</th>
+                  {canDeleteWo && <th className="py-2.5 px-3 text-center font-medium">حذف</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -839,19 +1358,21 @@ export function WorkOrdersBody({
                     <td className="py-2.5 px-3 text-left font-mono-tabular whitespace-nowrap">
                       {tpl.default_minutes} دقیقه
                     </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api.deleteActionTemplate(tpl.id);
-                          await refreshLists();
-                          onNotifySaved('اقدام پیش‌فرض حذف شد.');
-                        }}
-                        className="text-red-700 dark:text-red-400 hover:underline cursor-pointer"
-                      >
-                        حذف
-                      </button>
-                    </td>
+                    {canDeleteWo && (
+                      <td className="py-2.5 px-3 text-center">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.deleteActionTemplate(tpl.id);
+                            await refreshLists();
+                            onNotifySaved('اقدام پیش‌فرض حذف شد.');
+                          }}
+                          className="text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+                        >
+                          حذف
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

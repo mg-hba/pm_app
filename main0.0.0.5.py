@@ -1,7 +1,7 @@
 """
-main0.0.0.4.3.py
-----------------
-Primary Python entry point for the Comprehensive PM System (v0.0.0.4.3).
+main0.0.0.5.py
+--------------
+Primary Python entry point for the Comprehensive PM System (v0.0.0.5).
 Compatible with:
   - Server / Cloud PostgreSQL (structured SQL_* / PG_* params)
   - Android Pydroid 3 / Termux automatic offline SQLite fallback
@@ -79,7 +79,7 @@ def main() -> None:
             threading.Timer(1.2, lambda: webbrowser.open(url)).start()
         run_server(host=args.host, port=args.port, prefer_flask=not args.stdlib)
     except Exception as exc:  # noqa: BLE001
-        log_event("CRITICAL", "startup", f"Fatal crash in main0.0.0.4.3.py: {exc}", exc=exc)
+        log_event("CRITICAL", "startup", f"Fatal crash in main0.0.0.5.py: {exc}", exc=exc)
         raise
 
 

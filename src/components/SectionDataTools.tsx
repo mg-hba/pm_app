@@ -27,7 +27,7 @@ export function SectionDataTools({
   sectionKey,
   moduleKey,
   currentUser,
-  version = '0.0.0.4.3',
+  version = '0.0.0.5',
   title = 'خروجی و ایمپورت تفکیک‌شده با اعتبارسنجی',
   formats = ['xlsx', 'csv', 'json'],
   onImported,

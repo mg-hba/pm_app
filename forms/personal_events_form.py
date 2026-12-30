@@ -34,6 +34,7 @@ def build_personal_events_body(params: dict[str, Any]) -> dict[str, Any]:
     )
     leave_items = PersonnelRepository.list_leave_swaps(
         personnel_id=uid if not PersonnelRepository.can_approve_users(user) else None,
+        actor_user=user,
     )
     candidates = PersonnelRepository.get_scoped_replacement_candidates(uid) if uid else []
 

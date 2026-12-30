@@ -291,14 +291,46 @@ class MaintenanceRepository:
 
             if new_status == "completed" and not was_completed:
                 parts = _parse_json_list(existing["consumed_parts"])
+                doc_items: list[dict[str, Any]] = []
                 for p in parts:
+                    if p.get("delivered_via_requisition") or p.get("already_deducted") or p.get("doc_number") or p.get("req_number"):
+                        continue
                     pid = p.get("part_id")
                     qty = float(p.get("qty") or 0)
                     if pid and qty > 0:
-                        conn.execute(
-                            "UPDATE spare_parts SET quantity = MAX(0, quantity - ?), updated_at = datetime('now') WHERE id = ?",
-                            (qty, int(pid)),
-                        )
+                        prow = conn.execute("SELECT id, part_code, name, quantity, unit FROM spare_parts WHERE id = ?", (int(pid),)).fetchone()
+                        if prow:
+                            prev_q = float(prow["quantity"] or 0)
+                            new_q = max(0.0, prev_q - qty)
+                            conn.execute(
+                                "UPDATE spare_parts SET quantity = ?, updated_at = datetime('now') WHERE id = ?",
+                                (new_q, int(pid)),
+                            )
+                            doc_items.append({
+                                "spare_part_id": int(pid),
+                                "part_code": str(prow["part_code"] or ""),
+                                "part_name": str(prow["name"] or ""),
+                                "qty_delta": round(new_q - prev_q, 3),
+                                "qty_before": prev_q,
+                                "qty_after": new_q,
+                                "unit": str(prow["unit"] or "عدد"),
+                                "notes": f"مصرف مستقیم در دستور کار {existing['wo_number']}",
+                            })
+                if doc_items:
+                    from .warehouse_repo import WarehouseRepository
+
+                    WarehouseRepository._create_document_in_conn(
+                        conn,
+                        doc_type="issue",
+                        title=f"خروج مستقیم قطعات دستور کار {existing['wo_number']}",
+                        items=doc_items,
+                        actor_user=user,
+                        notes=f"خروج قطعات مصرف‌شده در بستن دستور کار {existing['wo_number']}",
+                        ref_type="work_order",
+                        ref_id=int(wo_id),
+                        reference_code=str(existing["wo_number"] or ""),
+                        apply_stock_update=False,
+                    )
                 conn.execute(
                     "UPDATE assets_tree SET status = 'operational', updated_at = datetime('now') WHERE id = ? AND status != 'operational'",
                     (existing["asset_node_id"],),
@@ -1260,7 +1292,9 @@ class MaintenanceRepository:
 
                 notif_rows = conn.execute(
                     """
-                    SELECT n.id, n.title, n.message, n.notification_role, n.is_read, n.created_at, a.name AS asset_name
+                    SELECT n.id, n.title, n.message, n.notification_role, n.is_read, n.created_at,
+                           n.em_log_id, n.work_order_id, n.asset_node_id, n.part_requisition_id, n.purchase_request_id, n.link_form,
+                           a.name AS asset_name
                     FROM notifications n
                     LEFT JOIN assets_tree a ON a.id = n.asset_node_id
                     WHERE n.recipient_personnel_id = ?

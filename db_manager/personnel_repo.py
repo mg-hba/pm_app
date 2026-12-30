@@ -19,12 +19,46 @@ from config import ALL_PERMISSION_MODULES, ASSET_RESPONSIBILITY_ROLES, SESSION_D
 from .connection import get_connection
 from .forensic_logger import log_event
 from .jalali_util import iso_to_jalali_str, normalize_to_iso_date
-from .scope_helper import parse_scoped_asset_ids
+from .scope_helper import (
+    can_manage_person,
+    get_allowed_asset_subtree_ids,
+    get_allowed_org_unit_ids,
+    get_subordinate_person_ids,
+    is_unrestricted_user,
+    parse_scoped_asset_ids,
+    parse_scoped_unit_ids,
+)
 from .sql_compat import DbIntegrityError
 
 RESPONSIBILITY_ROLE_MAP: dict[str, str] = {
     item["key"]: item["label_fa"] for item in ASSET_RESPONSIBILITY_ROLES
 }
+
+
+def _parse_approval_chain(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, list):
+        items = raw
+    else:
+        try:
+            items = json.loads(raw or "[]")
+        except (ValueError, TypeError):
+            items = []
+    out: list[dict[str, Any]] = []
+    for idx, st in enumerate(items):
+        if not isinstance(st, dict):
+            continue
+        mode = str(st.get("approver_mode") or "direct_supervisor").strip()
+        if mode not in ("direct_supervisor", "unit_manager", "upper_manager", "person", "role"):
+            mode = "direct_supervisor"
+        entry: dict[str, Any] = {
+            "order": idx + 1,
+            "stage_title": str(st.get("stage_title") or f"مرحله {idx + 1}").strip(),
+            "approver_mode": mode,
+            "approver_id": int(st["approver_id"]) if st.get("approver_id") not in (None, "", 0, "0") else None,
+            "role_id": int(st["role_id"]) if st.get("role_id") not in (None, "", 0, "0") else None,
+        }
+        out.append(entry)
+    return out
 
 
 def validate_password_complexity(password: str) -> None:
@@ -497,6 +531,8 @@ class PersonnelRepository:
                 raise ValueError("کاربر مورد نظر یافت نشد.")
             if int(row["is_developer"] or 0) == 1 and not actor_user.get("is_developer"):
                 raise PermissionError("امکان صدور کد بازیابی برای حساب توسعه‌دهنده وجود ندارد.")
+            if not can_manage_person(actor_user, int(target_person_id), conn):
+                raise PermissionError("شما فقط برای پرسنل زیرمجموعه خود مجاز به صدور کد بازیابی هستید.")
             conn.execute(
                 """
                 UPDATE personnel
@@ -731,16 +767,38 @@ class PersonnelRepository:
                 raise ValueError("کاربر مورد نظر یافت نشد.")
             if int(target["is_developer"] or 0) == 1:
                 raise PermissionError("دسترسی حساب توسعه‌دهنده قابل محدودسازی نیست.")
+            if actor_user and not can_manage_person(actor_user, int(personnel_id), conn):
+                raise PermissionError("تغییر دسترسی فقط برای پرسنل زیرمجموعه مجاز است.")
 
             shash = str(session_token_hash or "").strip()
             conn.execute(
                 "DELETE FROM user_permission_overrides WHERE personnel_id = ? AND session_token_hash = ?",
                 (int(personnel_id), shash),
             )
+            actor_eff = (actor_user or {}).get("effective_permissions") or {}
+            actor_unrestricted = is_unrestricted_user(actor_user)
             for item in overrides:
                 mk = str(item.get("module_key") or "").strip()
                 if mk not in valid_keys:
                     continue
+                if not actor_unrestricted and actor_user is not None:
+                    a_mod = actor_eff.get(mk) or {}
+                    c_view = bool(item.get("can_view")) and bool(a_mod.get("view"))
+                    c_create = bool(item.get("can_create")) and bool(a_mod.get("create"))
+                    c_edit = bool(item.get("can_edit")) and bool(a_mod.get("edit"))
+                    c_delete = bool(item.get("can_delete")) and bool(a_mod.get("delete"))
+                    c_export = bool(item.get("can_export")) and bool(a_mod.get("export"))
+                    c_import = bool(item.get("can_import")) and bool(a_mod.get("import"))
+                    c_approve = bool(item.get("can_approve")) and bool(a_mod.get("approve"))
+                else:
+                    c_view = bool(item.get("can_view"))
+                    c_create = bool(item.get("can_create"))
+                    c_edit = bool(item.get("can_edit"))
+                    c_delete = bool(item.get("can_delete"))
+                    c_export = bool(item.get("can_export"))
+                    c_import = bool(item.get("can_import"))
+                    c_approve = bool(item.get("can_approve"))
+
                 conn.execute(
                     """
                     INSERT INTO user_permission_overrides
@@ -751,13 +809,13 @@ class PersonnelRepository:
                         int(personnel_id),
                         shash,
                         mk,
-                        1 if item.get("can_view") else 0,
-                        1 if item.get("can_create") else 0,
-                        1 if item.get("can_edit") else 0,
-                        1 if item.get("can_delete") else 0,
-                        1 if item.get("can_export") else 0,
-                        1 if item.get("can_import") else 0,
-                        1 if item.get("can_approve") else 0,
+                        1 if c_view else 0,
+                        1 if c_create else 0,
+                        1 if c_edit else 0,
+                        1 if c_delete else 0,
+                        1 if c_export else 0,
+                        1 if c_import else 0,
+                        1 if c_approve else 0,
                         str(item.get("notes") or "").strip(),
                     ),
                 )
@@ -773,13 +831,14 @@ class PersonnelRepository:
 
     # ---------------- Pending User Approvals ----------------
     @classmethod
-    def list_pending_approvals(cls) -> list[dict[str, Any]]:
-        return [p for p in cls.list_personnel(include_developer=False) if p.get("approval_status") == "pending"]
+    def list_pending_approvals(cls, actor_user: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        people = cls.list_personnel(include_developer=False, actor_user=actor_user)
+        return [p for p in people if p.get("approval_status") == "pending"]
 
     @classmethod
     def approve_user(cls, person_id: int, approver_user: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         if not cls.can_approve_users(approver_user):
-            raise PermissionError("فقط مدیر سیستم یا مسئولین سلسله‌مراتب رده ۱ و ۲ مجاز به تایید کاربران جدید هستند.")
+            raise PermissionError("فقط مدیر سیستم یا مسئولین سلسله‌مراتب مجاز با حق تایید مجاز به تایید کاربران جدید هستند.")
 
         action = str(payload.get("action") or "approve").strip().lower()
         with get_connection() as conn:
@@ -788,6 +847,13 @@ class PersonnelRepository:
                 raise ValueError("کاربر مورد نظر یافت نشد.")
             if int(existing["is_developer"] or 0) == 1:
                 raise PermissionError("حساب توسعه‌دهنده قابل تغییر یا رد شدن از این مسیر نیست.")
+            if not is_unrestricted_user(approver_user):
+                allowed_units = get_allowed_org_unit_ids(approver_user, conn)
+                ex_unit = existing["org_unit_id"]
+                if ex_unit is not None and allowed_units is not None and int(ex_unit) not in allowed_units:
+                    raise PermissionError("شما فقط مجاز به تایید یا رد پرسنل واحدهای زیرمجموعه خود هستید.")
+                if ex_unit is None and int(approver_user.get("role_rank") or 99) > 2:
+                    raise PermissionError("کاربر جدید هنوز به واحد زیرمجموعه شما اختصاص نیافته است.")
 
             if action == "reject":
                 conn.execute(
@@ -967,7 +1033,10 @@ class PersonnelRepository:
         return candidates
 
     @staticmethod
-    def list_leave_swaps(personnel_id: int | None = None) -> list[dict[str, Any]]:
+    def list_leave_swaps(
+        personnel_id: int | None = None,
+        actor_user: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
         with get_connection() as conn:
             sql = """
                 SELECT ls.*,
@@ -990,6 +1059,14 @@ class PersonnelRepository:
             if personnel_id is not None:
                 sql += " AND (ls.personnel_id = ? OR ls.replacement_personnel_id = ?)"
                 params.extend([int(personnel_id), int(personnel_id)])
+            if actor_user and not is_unrestricted_user(actor_user):
+                allowed_pids = get_subordinate_person_ids(actor_user, conn)
+                if not allowed_pids:
+                    return []
+                ph = ",".join("?" for _ in allowed_pids)
+                pids_list = sorted(allowed_pids)
+                sql += f" AND (ls.personnel_id IN ({ph}) OR ls.replacement_personnel_id IN ({ph}))"
+                params.extend(pids_list + pids_list)
             sql += " ORDER BY ls.start_date DESC, ls.id DESC"
             rows = conn.execute(sql, params).fetchall()
             out: list[dict[str, Any]] = []
@@ -1114,11 +1191,18 @@ class PersonnelRepository:
             pid = int(row["personnel_id"])
 
         if actor_user:
+            from .scope_helper import can_manage_person, user_can
+
             is_top_approver = cls.can_approve_users(actor_user)
             actor_id = int(actor_user["id"])
+            has_approve_perm = user_can(actor_user, "admin_affairs", "approve") or user_can(
+                actor_user, "personnel_org", "approve"
+            )
             if not is_top_approver:
+                with get_connection() as conn:
+                    scoped_ok = has_approve_perm and can_manage_person(actor_user, pid, conn)
                 sub_ids = cls.get_subordinate_ids(actor_id)
-                if pid not in sub_ids or pid == actor_id:
+                if (not scoped_ok and pid not in sub_ids) or (pid == actor_id and not actor_user.get("is_developer")):
                     raise PermissionError("فقط سرپرست بالادستی یا مدیر مجاز می‌تواند وضعیت این درخواست را تایید یا رد کند.")
 
         with get_connection() as conn:
@@ -1147,7 +1231,7 @@ class PersonnelRepository:
 
     # ---------------- Organizational Structure Tree (org_units) ----------------
     @staticmethod
-    def list_org_units_flat() -> list[dict[str, Any]]:
+    def list_org_units_flat(actor_user: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         with get_connection() as conn:
             rows = conn.execute(
                 """
@@ -1162,12 +1246,20 @@ class PersonnelRepository:
                 ORDER BY COALESCE(u.parent_id, 0) ASC, u.sort_order ASC, u.id ASC
                 """
             ).fetchall()
-            return [dict(row) for row in rows]
+            allowed_units = get_allowed_org_unit_ids(actor_user, conn) if actor_user else None
+            out = [dict(row) for row in rows]
+            if allowed_units is not None:
+                out = [u for u in out if int(u["id"]) in allowed_units]
+            return out
 
     @classmethod
-    def list_org_units_tree(cls, include_developer: bool = False) -> list[dict[str, Any]]:
-        flat = cls.list_org_units_flat()
-        staff = cls.list_personnel(include_developer=include_developer)
+    def list_org_units_tree(
+        cls,
+        include_developer: bool = False,
+        actor_user: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        flat = cls.list_org_units_flat(actor_user=actor_user)
+        staff = cls.list_personnel(include_developer=include_developer, actor_user=actor_user)
         members_by_unit: dict[int, list[dict[str, Any]]] = {}
         for person in staff:
             uid = person.get("org_unit_id")
@@ -1200,7 +1292,7 @@ class PersonnelRepository:
         return roots
 
     @staticmethod
-    def save_org_unit(payload: dict[str, Any]) -> dict[str, Any]:
+    def save_org_unit(payload: dict[str, Any], actor_user: dict[str, Any] | None = None) -> dict[str, Any]:
         unit_id = payload.get("id")
         name = str(payload.get("name") or "").strip()
         if not name:
@@ -1215,6 +1307,13 @@ class PersonnelRepository:
         code = str(payload.get("code") or "").strip()
 
         with get_connection() as conn:
+            if actor_user and not is_unrestricted_user(actor_user):
+                allowed_units = get_allowed_org_unit_ids(actor_user, conn)
+                if allowed_units is not None:
+                    if unit_id and int(unit_id) not in allowed_units:
+                        raise PermissionError("شما فقط مجاز به ویرایش واحدهای زیرمجموعه خود هستید.")
+                    if parent_id is None or parent_id not in allowed_units:
+                        raise PermissionError("واحد جدید یا ویرایش‌شده باید زیرمجموعه واحد مجاز شما باشد.")
             if not code:
                 next_num = int(conn.execute("SELECT COALESCE(MAX(id), 0) + 1 AS n FROM org_units").fetchone()["n"])
                 code = f"ORG-{next_num:03d}"
@@ -1255,14 +1354,18 @@ class PersonnelRepository:
             return dict(row)
 
     @staticmethod
-    def delete_org_unit(unit_id: int) -> bool:
+    def delete_org_unit(unit_id: int, actor_user: dict[str, Any] | None = None) -> bool:
         with get_connection() as conn:
+            if actor_user and not is_unrestricted_user(actor_user):
+                allowed_units = get_allowed_org_unit_ids(actor_user, conn)
+                if allowed_units is not None and int(unit_id) not in allowed_units:
+                    raise PermissionError("حذف واحدهای خارج از محدوده زیرمجموعه مجاز نیست.")
             cur = conn.execute("DELETE FROM org_units WHERE id = ? AND code != 'ORG-DEV'", (unit_id,))
             return cur.rowcount > 0
 
     # ---------------- Roles Hierarchy ----------------
     @staticmethod
-    def list_roles(include_developer_role: bool = False) -> list[dict[str, Any]]:
+    def list_roles(include_developer_role: bool = False, actor_user: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         with get_connection() as conn:
             sql = """
                 SELECT r.*, p.title AS parent_role_title
@@ -1274,8 +1377,11 @@ class PersonnelRepository:
             sql += " ORDER BY r.hierarchy_rank ASC, r.id ASC"
             rows = conn.execute(sql).fetchall()
             out = []
+            my_rank = int(actor_user.get("role_rank") or 99) if (actor_user and not is_unrestricted_user(actor_user)) else None
             for r in rows:
                 d = dict(r)
+                if my_rank is not None and int(d.get("hierarchy_rank") or 99) < my_rank:
+                    continue
                 try:
                     d["default_permissions"] = json.loads(d.get("default_permissions_json") or "{}")
                 except (ValueError, TypeError):
@@ -1284,11 +1390,15 @@ class PersonnelRepository:
             return out
 
     @staticmethod
-    def save_role(payload: dict[str, Any]) -> dict[str, Any]:
+    def save_role(payload: dict[str, Any], actor_user: dict[str, Any] | None = None) -> dict[str, Any]:
         title = str(payload.get("title") or "").strip()
         if not title:
             raise ValueError("عنوان سمت نمی‌تواند خالی باشد.")
         rank = int(payload.get("hierarchy_rank") or 5)
+        if actor_user and not is_unrestricted_user(actor_user):
+            my_rank = int(actor_user.get("role_rank") or 99)
+            if rank <= my_rank:
+                raise PermissionError("شما فقط مجاز به تعریف یا ویرایش سمت‌هایی پایین‌تر از رده خود هستید.")
         parent_id = payload.get("parent_role_id")
         parent_id = int(parent_id) if parent_id not in ("", None, 0, "0") else None
         duties = str(payload.get("default_duties") or "").strip()
@@ -1304,6 +1414,10 @@ class PersonnelRepository:
             if dup:
                 raise ValueError("این عنوان سمت / شغل قبلاً در لیست ثبت شده است.")
             if role_id:
+                if actor_user and not is_unrestricted_user(actor_user):
+                    ex_role = conn.execute("SELECT hierarchy_rank FROM org_roles WHERE id = ?", (int(role_id),)).fetchone()
+                    if ex_role and int(ex_role["hierarchy_rank"] or 99) <= int(actor_user.get("role_rank") or 99):
+                        raise PermissionError("ویرایش سمت‌های بالادستی یا هم‌رده مجاز نیست.")
                 conn.execute(
                     """
                     UPDATE org_roles
@@ -1329,11 +1443,14 @@ class PersonnelRepository:
             return d
 
     @staticmethod
-    def delete_role(role_id: int) -> bool:
+    def delete_role(role_id: int, actor_user: dict[str, Any] | None = None) -> bool:
         with get_connection() as conn:
-            role_row = conn.execute("SELECT title FROM org_roles WHERE id = ?", (role_id,)).fetchone()
+            role_row = conn.execute("SELECT title, hierarchy_rank FROM org_roles WHERE id = ?", (role_id,)).fetchone()
             if role_row and role_row["title"] == "توسعه‌دهنده":
                 raise ValueError("سمت اصلی «توسعه‌دهنده» قابل حذف نیست.")
+            if role_row and actor_user and not is_unrestricted_user(actor_user):
+                if int(role_row["hierarchy_rank"] or 99) <= int(actor_user.get("role_rank") or 99):
+                    raise PermissionError("حذف سمت‌های بالادستی یا هم‌رده مجاز نیست.")
             cur = conn.execute("DELETE FROM org_roles WHERE id = ?", (role_id,))
             return cur.rowcount > 0
 
@@ -1392,6 +1509,9 @@ class PersonnelRepository:
         item["is_developer"] = bool(item.get("is_developer"))
         item["hide_parts_detail"] = bool(item.get("hide_parts_detail"))
         item["scoped_asset_ids"] = parse_scoped_asset_ids(item.get("scoped_asset_ids"))
+        item["scoped_org_unit_ids"] = parse_scoped_unit_ids(item.get("scoped_org_unit_ids"))
+        item["approval_chain"] = _parse_approval_chain(item.get("approval_chain_json"))
+        item.pop("approval_chain_json", None)
         item["discipline_scope"] = str(item.get("discipline_scope") or "همه")
         item["preferred_lang"] = str(item.get("preferred_lang") or "fa")
         item["timezone"] = str(item.get("timezone") or "Asia/Tehran")
@@ -1412,8 +1532,9 @@ class PersonnelRepository:
         row = conn.execute(
             """
             SELECT p.id, p.first_name, p.last_name, p.personnel_code, p.role_id, p.shift_id, p.shift_code_id,
-                   p.org_unit_id, p.supervisor_id, p.responsibilities, p.discipline_scope, p.scoped_asset_ids,
-                   p.hide_parts_detail, p.phone, p.username, p.firebase_uid, p.permissions_json,
+                   p.org_unit_id, p.supervisor_id, p.permission_group_id,
+                   p.responsibilities, p.discipline_scope, p.scoped_org_unit_ids, p.scoped_asset_ids,
+                   p.approval_chain_json, p.hide_parts_detail, p.phone, p.username, p.firebase_uid, p.permissions_json,
                    p.preferred_lang, p.timezone, p.custom_fields,
                    p.is_developer, p.is_active,
                    COALESCE(p.approval_status, 'approved') AS approval_status, p.approved_by,
@@ -1424,6 +1545,7 @@ class PersonnelRepository:
                    s.name AS shift_name, s.start_time AS shift_start, s.end_time AS shift_end,
                    sc.code AS shift_code, sc.label AS shift_code_label, st.name AS shift_type_name,
                    ou.name AS org_unit_name, ou.division AS org_unit_division,
+                   pg.name AS permission_group_name,
                    (sup.first_name || ' ' || sup.last_name) AS supervisor_name
             FROM personnel p
             LEFT JOIN org_roles r ON r.id = p.role_id
@@ -1431,6 +1553,7 @@ class PersonnelRepository:
             LEFT JOIN shift_codes sc ON sc.id = p.shift_code_id
             LEFT JOIN shift_types st ON st.id = sc.shift_type_id
             LEFT JOIN org_units ou ON ou.id = p.org_unit_id
+            LEFT JOIN permission_groups pg ON pg.id = p.permission_group_id
             LEFT JOIN personnel sup ON sup.id = p.supervisor_id
             WHERE p.id = ?
             """,
@@ -1478,15 +1601,20 @@ class PersonnelRepository:
             return _run(c)
 
     @classmethod
-    def list_personnel(cls, include_developer: bool = False) -> list[dict[str, Any]]:
-        """Always excludes stealth Developer account (is_developer = 1) unless explicitly requested."""
+    def list_personnel(
+        cls,
+        include_developer: bool = False,
+        actor_user: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Always excludes stealth Developer account and enforces strict subordinate/unit scoping for non-admin actors."""
         with get_connection() as conn:
             where_dev = "" if include_developer else "WHERE COALESCE(p.is_developer, 0) = 0"
             rows = conn.execute(
                 f"""
                 SELECT p.id, p.first_name, p.last_name, p.personnel_code, p.role_id, p.shift_id, p.shift_code_id,
-                       p.org_unit_id, p.supervisor_id, p.responsibilities, p.discipline_scope, p.scoped_asset_ids,
-                       p.hide_parts_detail, p.phone, p.username, p.firebase_uid, p.permissions_json,
+                       p.org_unit_id, p.supervisor_id, p.permission_group_id,
+                       p.responsibilities, p.discipline_scope, p.scoped_org_unit_ids, p.scoped_asset_ids,
+                       p.approval_chain_json, p.hide_parts_detail, p.phone, p.username, p.firebase_uid, p.permissions_json,
                        p.preferred_lang, p.timezone, p.custom_fields,
                        p.is_developer, p.is_active,
                        COALESCE(p.approval_status, 'approved') AS approval_status, p.approved_by,
@@ -1497,6 +1625,7 @@ class PersonnelRepository:
                        s.name AS shift_name, s.start_time AS shift_start, s.end_time AS shift_end,
                        sc.code AS shift_code, sc.label AS shift_code_label, st.name AS shift_type_name,
                        ou.name AS org_unit_name, ou.division AS org_unit_division,
+                       pg.name AS permission_group_name,
                        (sup.first_name || ' ' || sup.last_name) AS supervisor_name
                 FROM personnel p
                 LEFT JOIN org_roles r ON r.id = p.role_id
@@ -1504,12 +1633,16 @@ class PersonnelRepository:
                 LEFT JOIN shift_codes sc ON sc.id = p.shift_code_id
                 LEFT JOIN shift_types st ON st.id = sc.shift_type_id
                 LEFT JOIN org_units ou ON ou.id = p.org_unit_id
+                LEFT JOIN permission_groups pg ON pg.id = p.permission_group_id
                 LEFT JOIN personnel sup ON sup.id = p.supervisor_id
                 {where_dev}
                 ORDER BY (CASE WHEN p.approval_status = 'pending' THEN 0 ELSE 1 END) ASC,
                          COALESCE(r.hierarchy_rank, 99) ASC, p.id ASC
                 """
             ).fetchall()
+
+            allowed_person_ids = get_subordinate_person_ids(actor_user, conn) if actor_user else None
+
             resp_rows = conn.execute(
                 """
                 SELECT ar.*, a.name AS asset_name, a.code AS asset_code, a.level_label
@@ -1531,6 +1664,9 @@ class PersonnelRepository:
 
             out: list[dict[str, Any]] = []
             for r in rows:
+                pid = int(r["id"])
+                if allowed_person_ids is not None and pid not in allowed_person_ids:
+                    continue
                 perms, eff = cls._build_effective_permissions(conn, r)
                 item = cls._enrich_person_row(r, permissions=perms, effective_permissions=eff)
                 direct_list = by_person.get(item["id"], [])
@@ -1551,7 +1687,7 @@ class PersonnelRepository:
             return out
 
     @classmethod
-    def save_person(cls, payload: dict[str, Any]) -> dict[str, Any]:
+    def save_person(cls, payload: dict[str, Any], actor_user: dict[str, Any] | None = None) -> dict[str, Any]:
         person_id = payload.get("id")
         first_name = str(payload.get("first_name") or "").strip()
         last_name = str(payload.get("last_name") or "").strip()
@@ -1571,10 +1707,14 @@ class PersonnelRepository:
         supervisor_id = int(supervisor_id) if supervisor_id not in ("", None, 0, "0") else None
         if person_id and supervisor_id == int(person_id):
             supervisor_id = None
+        permission_group_id = payload.get("permission_group_id")
+        permission_group_id = int(permission_group_id) if permission_group_id not in ("", None, 0, "0") else None
 
         responsibilities = str(payload.get("responsibilities") or "").strip()
         discipline_scope = str(payload.get("discipline_scope") or "همه").strip() or "همه"
         scoped_assets = parse_scoped_asset_ids(payload.get("scoped_asset_ids"))
+        scoped_units = parse_scoped_unit_ids(payload.get("scoped_org_unit_ids"))
+        approval_chain = _parse_approval_chain(payload.get("approval_chain") if "approval_chain" in payload else payload.get("approval_chain_json"))
         hide_parts = 1 if payload.get("hide_parts_detail") else 0
 
         phone = str(payload.get("phone") or "").strip()
@@ -1589,6 +1729,31 @@ class PersonnelRepository:
         perms = _parse_permissions(payload.get("permissions"))
 
         with get_connection() as conn:
+            if actor_user and not is_unrestricted_user(actor_user):
+                actor_id = int(actor_user["id"])
+                actor_rank = int(actor_user.get("role_rank") or 99)
+                allowed_units = get_allowed_org_unit_ids(actor_user, conn)
+                perms["is_admin"] = False
+                actor_mods = set((actor_user.get("permissions") or {}).get("modules") or [])
+                perms["modules"] = [m for m in perms["modules"] if m in actor_mods]
+
+                if person_id:
+                    if not can_manage_person(actor_user, int(person_id), conn):
+                        raise PermissionError("شما فقط مجاز به ویرایش پرسنل زیرمجموعه خود هستید.")
+                    is_self = int(person_id) == actor_id
+                else:
+                    is_self = False
+
+                if role_id:
+                    r_row = conn.execute("SELECT hierarchy_rank, title FROM org_roles WHERE id = ?", (role_id,)).fetchone()
+                    if r_row and not is_self and int(r_row["hierarchy_rank"] or 99) <= actor_rank:
+                        raise PermissionError("شما نمی‌توانید سمت هم‌رده یا بالادستی خود را به این پرسنل اختصاص دهید.")
+
+                if allowed_units is not None and not is_self:
+                    if org_unit_id is None or org_unit_id not in allowed_units:
+                        raise PermissionError("پرسنل ثبت‌شده باید در یکی از واحدهای زیرمجموعه مجاز شما باشد.")
+                    scoped_units = [u for u in scoped_units if u in allowed_units]
+
             try:
                 if person_id:
                     existing = conn.execute(
@@ -1611,7 +1776,8 @@ class PersonnelRepository:
                         """
                         UPDATE personnel
                         SET first_name = ?, last_name = ?, personnel_code = ?, role_id = ?, shift_id = ?, shift_code_id = ?,
-                            org_unit_id = ?, supervisor_id = ?, responsibilities = ?, discipline_scope = ?, scoped_asset_ids = ?,
+                            org_unit_id = ?, supervisor_id = ?, permission_group_id = ?, responsibilities = ?, discipline_scope = ?,
+                            scoped_org_unit_ids = ?, scoped_asset_ids = ?, approval_chain_json = ?,
                             hide_parts_detail = ?, phone = ?, username = ?, password_hash = ?,
                             permissions_json = ?, custom_fields = ?, is_active = ?, approval_status = ?, updated_at = datetime('now')
                         WHERE id = ?
@@ -1625,9 +1791,12 @@ class PersonnelRepository:
                             shift_code_id,
                             org_unit_id,
                             supervisor_id,
+                            permission_group_id,
                             responsibilities,
                             discipline_scope,
+                            json.dumps(scoped_units, ensure_ascii=False),
                             json.dumps(scoped_assets, ensure_ascii=False),
+                            json.dumps(approval_chain, ensure_ascii=False),
                             hide_parts,
                             phone,
                             username,
@@ -1648,9 +1817,9 @@ class PersonnelRepository:
                         """
                         INSERT INTO personnel
                         (first_name, last_name, personnel_code, role_id, shift_id, shift_code_id, org_unit_id, supervisor_id,
-                         responsibilities, discipline_scope, scoped_asset_ids, hide_parts_detail,
-                         phone, username, password_hash, permissions_json, custom_fields, is_developer, is_active, approval_status)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                         permission_group_id, responsibilities, discipline_scope, scoped_org_unit_ids, scoped_asset_ids, approval_chain_json,
+                         hide_parts_detail, phone, username, password_hash, permissions_json, custom_fields, is_developer, is_active, approval_status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                         """,
                         (
                             first_name,
@@ -1661,9 +1830,12 @@ class PersonnelRepository:
                             shift_code_id,
                             org_unit_id,
                             supervisor_id,
+                            permission_group_id,
                             responsibilities,
                             discipline_scope,
+                            json.dumps(scoped_units, ensure_ascii=False),
                             json.dumps(scoped_assets, ensure_ascii=False),
+                            json.dumps(approval_chain, ensure_ascii=False),
                             hide_parts,
                             phone,
                             username,
@@ -1683,13 +1855,255 @@ class PersonnelRepository:
             return saved
 
     @staticmethod
-    def delete_person(person_id: int) -> bool:
+    def delete_person(person_id: int, actor_user: dict[str, Any] | None = None) -> bool:
         with get_connection() as conn:
             row = conn.execute("SELECT is_developer FROM personnel WHERE id = ?", (person_id,)).fetchone()
             if row and int(row["is_developer"] or 0) == 1:
                 raise ValueError("حساب اصلی توسعه‌دهنده قابل حذف نیست.")
+            if actor_user:
+                if int(actor_user["id"]) == int(person_id):
+                    raise PermissionError("حذف حساب کاربری خودتان مجاز نیست.")
+                if not can_manage_person(actor_user, int(person_id), conn):
+                    raise PermissionError("حذف پرسنل فقط برای زیرمجموعه‌های تحت مدیریت شما مجاز است.")
             cur = conn.execute("DELETE FROM personnel WHERE id = ?", (person_id,))
             return cur.rowcount > 0
+
+    # ---------------- Permission Groups (گروه‌های دسترسی) ----------------
+    @staticmethod
+    def _enrich_permission_group(row: Any) -> dict[str, Any]:
+        d = dict(row)
+        d["permissions"] = _parse_permissions(d.pop("permissions_json", None))
+        d["scoped_org_unit_ids"] = parse_scoped_unit_ids(d.get("scoped_org_unit_ids"))
+        d["scoped_asset_ids"] = parse_scoped_asset_ids(d.get("scoped_asset_ids"))
+        d["approval_chain"] = _parse_approval_chain(d.pop("approval_chain_json", "[]"))
+        return d
+
+    @classmethod
+    def list_permission_groups(cls, actor_user: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        with get_connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT pg.*, r.title AS target_role_title,
+                       (SELECT COUNT(*) FROM personnel p WHERE p.permission_group_id = pg.id AND COALESCE(p.is_developer, 0) = 0) AS members_count
+                FROM permission_groups pg
+                LEFT JOIN org_roles r ON r.id = pg.target_role_id
+                ORDER BY pg.id DESC
+                """
+            ).fetchall()
+            out = [cls._enrich_permission_group(r) for r in rows]
+            if actor_user and not is_unrestricted_user(actor_user):
+                my_id = int(actor_user["id"])
+                out = [g for g in out if g.get("created_by") in (None, my_id)]
+            return out
+
+    @classmethod
+    def save_permission_group(cls, payload: dict[str, Any], actor_user: dict[str, Any] | None = None) -> dict[str, Any]:
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            raise ValueError("نام گروه دسترسی نمی‌تواند خالی باشد.")
+        group_id = payload.get("id")
+        description = str(payload.get("description") or "").strip()
+        target_role_id = payload.get("target_role_id")
+        target_role_id = int(target_role_id) if target_role_id not in ("", None, 0, "0") else None
+        scope_mode = str(payload.get("scope_mode") or "subordinate").strip()
+        if scope_mode not in ("subordinate", "unit", "all"):
+            scope_mode = "subordinate"
+        if actor_user and not is_unrestricted_user(actor_user) and scope_mode == "all":
+            scope_mode = "unit"
+
+        perms = _parse_permissions(payload.get("permissions"))
+        if actor_user and not is_unrestricted_user(actor_user):
+            perms["is_admin"] = False
+            actor_mods = set((actor_user.get("permissions") or {}).get("modules") or [])
+            perms["modules"] = [m for m in perms["modules"] if m in actor_mods]
+            if isinstance(perms.get("actions"), dict):
+                actor_eff = actor_user.get("effective_permissions") or {}
+                filtered_actions: dict[str, dict[str, bool]] = {}
+                for mk, act_map in perms["actions"].items():
+                    if mk not in actor_mods or not isinstance(act_map, dict):
+                        continue
+                    a_eff = actor_eff.get(mk) or {}
+                    filtered_actions[mk] = {ak: bool(act_map.get(ak) and a_eff.get(ak)) for ak in ACTION_KEYS}
+                perms["actions"] = filtered_actions
+
+        scoped_units = parse_scoped_unit_ids(payload.get("scoped_org_unit_ids"))
+        scoped_assets = parse_scoped_asset_ids(payload.get("scoped_asset_ids"))
+        approval_chain = _parse_approval_chain(payload.get("approval_chain") if "approval_chain" in payload else payload.get("approval_chain_json"))
+
+        with get_connection() as conn:
+            try:
+                if group_id:
+                    conn.execute(
+                        """
+                        UPDATE permission_groups
+                        SET name = ?, description = ?, target_role_id = ?, permissions_json = ?, scope_mode = ?,
+                            scoped_org_unit_ids = ?, scoped_asset_ids = ?, approval_chain_json = ?, updated_at = datetime('now')
+                        WHERE id = ?
+                        """,
+                        (
+                            name,
+                            description,
+                            target_role_id,
+                            json.dumps(perms, ensure_ascii=False),
+                            scope_mode,
+                            json.dumps(scoped_units, ensure_ascii=False),
+                            json.dumps(scoped_assets, ensure_ascii=False),
+                            json.dumps(approval_chain, ensure_ascii=False),
+                            int(group_id),
+                        ),
+                    )
+                    tid = int(group_id)
+                else:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO permission_groups
+                        (name, description, target_role_id, permissions_json, scope_mode,
+                         scoped_org_unit_ids, scoped_asset_ids, approval_chain_json, created_by, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                        """,
+                        (
+                            name,
+                            description,
+                            target_role_id,
+                            json.dumps(perms, ensure_ascii=False),
+                            scope_mode,
+                            json.dumps(scoped_units, ensure_ascii=False),
+                            json.dumps(scoped_assets, ensure_ascii=False),
+                            json.dumps(approval_chain, ensure_ascii=False),
+                            int(actor_user["id"]) if actor_user else None,
+                        ),
+                    )
+                    tid = int(cur.lastrowid)
+            except DbIntegrityError as exc:
+                raise ValueError(f"گروه دسترسی با نام «{name}» قبلاً ثبت شده است.") from exc
+
+            row = conn.execute(
+                """
+                SELECT pg.*, r.title AS target_role_title,
+                       (SELECT COUNT(*) FROM personnel p WHERE p.permission_group_id = pg.id AND COALESCE(p.is_developer, 0) = 0) AS members_count
+                FROM permission_groups pg
+                LEFT JOIN org_roles r ON r.id = pg.target_role_id
+                WHERE pg.id = ?
+                """,
+                (tid,),
+            ).fetchone()
+            return cls._enrich_permission_group(row)
+
+    @staticmethod
+    def delete_permission_group(group_id: int) -> bool:
+        with get_connection() as conn:
+            conn.execute("UPDATE personnel SET permission_group_id = NULL WHERE permission_group_id = ?", (int(group_id),))
+            cur = conn.execute("DELETE FROM permission_groups WHERE id = ?", (int(group_id),))
+            return cur.rowcount > 0
+
+    @classmethod
+    def apply_permission_group(
+        cls,
+        group_id: int,
+        payload: dict[str, Any],
+        actor_user: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        raw_pids = payload.get("personnel_ids") or []
+        target_pids = [int(x) for x in raw_pids if str(x).strip().isdigit() and int(x) > 0]
+        target_role_id = payload.get("role_id")
+        target_unit_id = payload.get("org_unit_id")
+
+        with get_connection() as conn:
+            grp_row = conn.execute("SELECT * FROM permission_groups WHERE id = ?", (int(group_id),)).fetchone()
+            if not grp_row:
+                raise ValueError("گروه دسترسی مورد نظر یافت نشد.")
+            grp = cls._enrich_permission_group(grp_row)
+            perms = grp["permissions"]
+            actions_map = perms.get("actions") if isinstance(perms.get("actions"), dict) else {}
+
+            if not target_pids:
+                where_parts = ["COALESCE(is_developer, 0) = 0"]
+                q_params: list[Any] = []
+                if target_role_id not in (None, "", 0, "0"):
+                    where_parts.append("role_id = ?")
+                    q_params.append(int(target_role_id))
+                if target_unit_id not in (None, "", 0, "0"):
+                    where_parts.append("org_unit_id = ?")
+                    q_params.append(int(target_unit_id))
+                if len(where_parts) == 1 and grp.get("target_role_id"):
+                    where_parts.append("role_id = ?")
+                    q_params.append(int(grp["target_role_id"]))
+                if len(where_parts) > 1:
+                    target_pids = [
+                        int(r["id"])
+                        for r in conn.execute(f"SELECT id FROM personnel WHERE {' AND '.join(where_parts)}", q_params).fetchall()
+                    ]
+
+            if not target_pids:
+                raise ValueError("هیچ پرسنلی برای اعمال گروه دسترسی انتخاب یا یافت نشد.")
+
+            applied_ids: list[int] = []
+            for pid in target_pids:
+                if actor_user and not can_manage_person(actor_user, pid, conn):
+                    continue
+                p_row = conn.execute("SELECT is_developer FROM personnel WHERE id = ?", (pid,)).fetchone()
+                if not p_row or int(p_row["is_developer"] or 0) == 1:
+                    continue
+                conn.execute(
+                    """
+                    UPDATE personnel
+                    SET permission_group_id = ?,
+                        permissions_json = ?,
+                        scoped_org_unit_ids = CASE WHEN ? != '[]' THEN ? ELSE scoped_org_unit_ids END,
+                        scoped_asset_ids = CASE WHEN ? != '[]' THEN ? ELSE scoped_asset_ids END,
+                        approval_chain_json = CASE WHEN ? != '[]' THEN ? ELSE approval_chain_json END,
+                        updated_at = datetime('now')
+                    WHERE id = ?
+                    """,
+                    (
+                        int(group_id),
+                        json.dumps(perms, ensure_ascii=False),
+                        json.dumps(grp["scoped_org_unit_ids"], ensure_ascii=False),
+                        json.dumps(grp["scoped_org_unit_ids"], ensure_ascii=False),
+                        json.dumps(grp["scoped_asset_ids"], ensure_ascii=False),
+                        json.dumps(grp["scoped_asset_ids"], ensure_ascii=False),
+                        json.dumps(grp["approval_chain"], ensure_ascii=False),
+                        json.dumps(grp["approval_chain"], ensure_ascii=False),
+                        pid,
+                    ),
+                )
+                if actions_map:
+                    conn.execute(
+                        "DELETE FROM user_permission_overrides WHERE personnel_id = ? AND session_token_hash = ''",
+                        (pid,),
+                    )
+                    for mk, am in actions_map.items():
+                        if not isinstance(am, dict):
+                            continue
+                        conn.execute(
+                            """
+                            INSERT INTO user_permission_overrides
+                            (personnel_id, session_token_hash, module_key, can_view, can_create, can_edit, can_delete, can_export, can_import, can_approve, notes, updated_at)
+                            VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                            """,
+                            (
+                                pid,
+                                mk,
+                                1 if am.get("view") else 0,
+                                1 if am.get("create") else 0,
+                                1 if am.get("edit") else 0,
+                                1 if am.get("delete") else 0,
+                                1 if am.get("export") else 0,
+                                1 if am.get("import") else 0,
+                                1 if am.get("approve") else 0,
+                                f"اعمال از گروه «{grp['name']}»",
+                            ),
+                        )
+                applied_ids.append(pid)
+
+        log_event(
+            "INFO",
+            "permissions",
+            f"Applied permission group #{group_id} to {len(applied_ids)} personnel",
+            user_id=actor_user.get("id") if actor_user else None,
+            action_name="apply_permission_group",
+        )
+        return {"group_id": int(group_id), "applied_count": len(applied_ids), "applied_ids": applied_ids}
 
     # ---------------- Asset Responsibilities ----------------
     @staticmethod
@@ -1713,8 +2127,16 @@ class PersonnelRepository:
         return d
 
     @classmethod
-    def list_asset_responsibilities(cls, asset_node_id: int | None = None, include_inherited: bool = True) -> list[dict[str, Any]]:
+    def list_asset_responsibilities(
+        cls,
+        asset_node_id: int | None = None,
+        include_inherited: bool = True,
+        actor_user: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
         with get_connection() as conn:
+            allowed_assets = get_allowed_asset_subtree_ids(actor_user, conn) if actor_user else None
+            allowed_people = get_subordinate_person_ids(actor_user, conn) if actor_user else None
+
             if asset_node_id is not None and include_inherited:
                 all_nodes = {
                     int(r["id"]): dict(r)
@@ -1753,34 +2175,40 @@ class PersonnelRepository:
                     ORDER BY (CASE WHEN ar.asset_node_id = ? THEN 0 ELSE 1 END) ASC, a.level DESC, ar.id DESC
                 """
                 rows = conn.execute(sql, target_ids + [asset_node_id]).fetchall()
-                return [cls._enrich_resp_row(r, asset_node_id=asset_node_id, include_inherited_flag=True) for r in rows]
+                out = [cls._enrich_resp_row(r, asset_node_id=asset_node_id, include_inherited_flag=True) for r in rows]
+            else:
+                sql = """
+                    SELECT ar.*,
+                           a.name AS asset_name, a.code AS asset_code, a.level_label, a.level AS asset_level,
+                           p.first_name, p.last_name, p.personnel_code, p.discipline_scope,
+                           r.title AS role_title, r.hierarchy_rank AS role_rank,
+                           s.name AS shift_name, sc.code AS shift_code,
+                           ou.name AS org_unit_name
+                    FROM asset_responsibilities ar
+                    JOIN assets_tree a ON a.id = ar.asset_node_id
+                    JOIN personnel p ON p.id = ar.personnel_id
+                    LEFT JOIN org_roles r ON r.id = p.role_id
+                    LEFT JOIN shifts s ON s.id = p.shift_id
+                    LEFT JOIN shift_codes sc ON sc.id = p.shift_code_id
+                    LEFT JOIN org_units ou ON ou.id = p.org_unit_id
+                    WHERE COALESCE(p.is_developer, 0) = 0
+                """
+                params: list[Any] = []
+                if asset_node_id is not None:
+                    sql += " AND ar.asset_node_id = ?"
+                    params.append(asset_node_id)
+                sql += " ORDER BY ar.id DESC"
+                rows = conn.execute(sql, params).fetchall()
+                out = [cls._enrich_resp_row(r) for r in rows]
 
-            sql = """
-                SELECT ar.*,
-                       a.name AS asset_name, a.code AS asset_code, a.level_label, a.level AS asset_level,
-                       p.first_name, p.last_name, p.personnel_code, p.discipline_scope,
-                       r.title AS role_title, r.hierarchy_rank AS role_rank,
-                       s.name AS shift_name, sc.code AS shift_code,
-                       ou.name AS org_unit_name
-                FROM asset_responsibilities ar
-                JOIN assets_tree a ON a.id = ar.asset_node_id
-                JOIN personnel p ON p.id = ar.personnel_id
-                LEFT JOIN org_roles r ON r.id = p.role_id
-                LEFT JOIN shifts s ON s.id = p.shift_id
-                LEFT JOIN shift_codes sc ON sc.id = p.shift_code_id
-                LEFT JOIN org_units ou ON ou.id = p.org_unit_id
-                WHERE COALESCE(p.is_developer, 0) = 0
-            """
-            params: list[Any] = []
-            if asset_node_id is not None:
-                sql += " AND ar.asset_node_id = ?"
-                params.append(asset_node_id)
-            sql += " ORDER BY ar.id DESC"
-            rows = conn.execute(sql, params).fetchall()
-            return [cls._enrich_resp_row(r) for r in rows]
+            if allowed_assets is not None:
+                out = [x for x in out if int(x["asset_node_id"]) in allowed_assets]
+            if allowed_people is not None:
+                out = [x for x in out if int(x["personnel_id"]) in allowed_people]
+            return out
 
     @classmethod
-    def add_asset_responsibility(cls, payload: dict[str, Any]) -> dict[str, Any]:
+    def add_asset_responsibility(cls, payload: dict[str, Any], actor_user: dict[str, Any] | None = None) -> dict[str, Any]:
         asset_node_id = int(payload["asset_node_id"])
         personnel_id = int(payload["personnel_id"])
         responsibility_role = str(payload.get("responsibility_role") or "primary").strip() or "primary"
@@ -1797,13 +2225,14 @@ class PersonnelRepository:
                 "responsibility_title": responsibility_title,
                 "notes": notes,
                 "include_descendants": include_descendants,
-            }
+            },
+            actor_user=actor_user,
         )
         items = res.get("items") or []
         for item in items:
             if int(item["asset_node_id"]) == asset_node_id and int(item["personnel_id"]) == personnel_id:
                 return item
-        full_list = cls.list_asset_responsibilities(asset_node_id, include_inherited=False)
+        full_list = cls.list_asset_responsibilities(asset_node_id, include_inherited=False, actor_user=actor_user)
         return full_list[0] if full_list else {}
 
     @classmethod
@@ -1832,13 +2261,17 @@ class PersonnelRepository:
         include_descendants = bool(payload.get("include_descendants", False))
 
         with get_connection() as conn:
-            # Verify personnel
+            # Verify personnel & strict subordinate scope
             p_placeholders = ",".join("?" for _ in person_ids)
             p_rows = conn.execute(
                 f"SELECT id, is_developer FROM personnel WHERE id IN ({p_placeholders})",
                 person_ids,
             ).fetchall()
             valid_pids = [int(r["id"]) for r in p_rows if int(r["is_developer"] or 0) == 0]
+            if actor_user and not is_unrestricted_user(actor_user):
+                for pid in valid_pids:
+                    if not can_manage_person(actor_user, pid, conn):
+                        raise PermissionError("انتساب مسئولیت فقط برای پرسنل زیرمجموعه یا واحد مجاز شما امکان‌پذیر است.")
             if not valid_pids:
                 raise ValueError("پرسنل انتخاب‌شده معتبر یا مجاز نیست.")
 
@@ -1847,6 +2280,13 @@ class PersonnelRepository:
             missing = [aid for aid in asset_ids if aid not in existing_asset_ids]
             if missing:
                 raise ValueError("دارایی یا آیتم BOM انتخاب‌شده در درخت تجهیزات یافت نشد.")
+
+            if actor_user and not is_unrestricted_user(actor_user):
+                allowed_assets = get_allowed_asset_subtree_ids(actor_user, conn)
+                if allowed_assets is not None:
+                    for aid in asset_ids:
+                        if aid not in allowed_assets:
+                            raise PermissionError("انتساب مسئولیت فقط روی تجهیزات محدوده مجاز شما امکان‌پذیر است.")
 
             target_asset_ids: list[int] = list(dict.fromkeys(asset_ids))
             if include_descendants:
@@ -1922,7 +2362,16 @@ class PersonnelRepository:
         }
 
     @staticmethod
-    def delete_asset_responsibility(resp_id: int) -> bool:
+    def delete_asset_responsibility(resp_id: int, actor_user: dict[str, Any] | None = None) -> bool:
         with get_connection() as conn:
+            row = conn.execute("SELECT asset_node_id, personnel_id FROM asset_responsibilities WHERE id = ?", (resp_id,)).fetchone()
+            if not row:
+                return False
+            if actor_user and not is_unrestricted_user(actor_user):
+                if not can_manage_person(actor_user, int(row["personnel_id"]), conn):
+                    raise PermissionError("حذف انتساب مسئولیت فقط برای پرسنل زیرمجموعه یا واحد مجاز شما مجاز است.")
+                allowed_assets = get_allowed_asset_subtree_ids(actor_user, conn)
+                if allowed_assets is not None and int(row["asset_node_id"]) not in allowed_assets:
+                    raise PermissionError("حذف انتساب روی تجهیزات خارج از محدوده شما مجاز نیست.")
             cur = conn.execute("DELETE FROM asset_responsibilities WHERE id = ?", (resp_id,))
             return cur.rowcount > 0

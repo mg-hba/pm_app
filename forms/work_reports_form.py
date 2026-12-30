@@ -23,7 +23,7 @@ def build_work_reports_body(params: dict[str, Any]) -> dict[str, Any]:
         "unread_notifications": notif_data["unread_count"],
         "assets": AssetsRepository.get_all_flat(user=user),
         "assets_tree": AssetsRepository.get_tree(user=user),
-        "personnel": PersonnelRepository.list_personnel(include_developer=False),
+        "personnel": PersonnelRepository.list_personnel(include_developer=False, actor_user=user),
         "spare_parts": [] if hide_parts else InventoryRepository.list_parts(user=user),
         "attachments": StorageRepository.list_attachments(entity_type="work_report"),
         "disciplines": [c for c in TECHNICAL_CATEGORIES if c != "سایر"],

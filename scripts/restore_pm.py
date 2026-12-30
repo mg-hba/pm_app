@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Automated Restore Script for Comprehensive PM System (v0.0.0.4.3).
+Automated Restore Script for Comprehensive PM System (v0.0.0.5).
 Restores a .tar.gz backup created by scripts/backup_pm.py into the active database
 (PostgreSQL or SQLite) and restores ../storage/uploads files.
 
 Usage:
-  python3 scripts/restore_pm.py ../pm_backups/pm_backup_v0.0.0.4.3_....tar.gz
+  python3 scripts/restore_pm.py ../pm_backups/pm_backup_v0.0.0.5_....tar.gz
 """
 
 from __future__ import annotations

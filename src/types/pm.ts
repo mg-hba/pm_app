@@ -3,9 +3,11 @@ export type FormId =
   | 'bom_extractor'
   | 'work_orders'
   | 'spare_parts'
+  | 'storekeeper'
   | 'em_logs'
   | 'work_reports'
   | 'personal_events'
+  | 'admin_affairs'
   | 'personnel_org'
   | 'integrations'
   | 'guide'
@@ -216,6 +218,10 @@ export interface ConsumedPartRef {
   part_code: string;
   part_name: string;
   qty: number;
+  req_number?: string;
+  doc_number?: string;
+  delivered_via_requisition?: boolean;
+  already_deducted?: boolean;
 }
 
 export interface PmSchedule {
@@ -359,6 +365,9 @@ export interface NotificationItem {
   em_log_id: number | null;
   work_order_id: number | null;
   asset_node_id: number | null;
+  part_requisition_id?: number | null;
+  purchase_request_id?: number | null;
+  link_form?: string;
   asset_name?: string | null;
   asset_code?: string | null;
   em_started_at?: string | null;
@@ -366,7 +375,7 @@ export interface NotificationItem {
   title: string;
   message: string;
   disciplines: string[];
-  notification_role: 'technician' | 'upper_manager';
+  notification_role: 'technician' | 'upper_manager' | 'approver' | 'storekeeper' | 'requester';
   is_read: number;
   created_at: string;
 }
@@ -670,6 +679,226 @@ export interface PartCategory {
   description: string;
 }
 
+export interface ApprovalChainStep {
+  order: number;
+  stage_title: string;
+  approver_mode: 'direct_supervisor' | 'unit_manager' | 'upper_manager' | 'role' | 'person';
+  role_id?: number | null;
+  approver_id?: number | null;
+}
+
+export interface ApprovalStepExecution extends ApprovalChainStep {
+  candidate_approver_ids: number[];
+  candidate_names: string[];
+  status: 'pending' | 'approved' | 'rejected';
+  actor_id?: number | null;
+  actor_name?: string;
+  acted_at?: string;
+  notes?: string;
+}
+
+export interface PermissionGroup {
+  id: number;
+  name: string;
+  description: string;
+  target_role_id: number | null;
+  target_role_title?: string | null;
+  scope_mode: 'subordinate' | 'unit' | 'all';
+  scoped_org_unit_ids: number[];
+  scoped_asset_ids: number[];
+  approval_chain: ApprovalChainStep[];
+  permissions: UserPermissions & { actions?: Record<string, Partial<Record<PermissionAction, boolean>>> };
+  members_count?: number;
+  created_by?: number | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface WarehouseDocumentLine {
+  id?: number;
+  document_id?: number;
+  spare_part_id: number;
+  part_code?: string;
+  part_name?: string;
+  unit?: string;
+  category?: string;
+  qty_before: number;
+  qty_delta: number;
+  qty_after: number;
+  unit_cost: number;
+  notes: string;
+}
+
+export interface WarehouseDocumentItem {
+  id: number;
+  doc_number: string;
+  doc_type: 'receipt' | 'issue' | 'adjust' | 'requisition_issue' | 'purchase_receipt' | 'audit_adjust';
+  ref_type: string;
+  ref_id: number | null;
+  title: string;
+  notes: string;
+  created_by?: number | null;
+  created_by_name?: string;
+  doc_date: string;
+  doc_date_jalali?: string;
+  created_at: string;
+  items: WarehouseDocumentLine[];
+}
+
+export interface WarehouseAuditLine {
+  id?: number;
+  audit_id?: number;
+  spare_part_id: number;
+  part_code?: string;
+  part_name?: string;
+  unit?: string;
+  location?: string;
+  system_qty: number;
+  counted_qty: number;
+  variance_qty: number;
+  reason: string;
+}
+
+export interface WarehouseAuditItem {
+  id: number;
+  audit_number: string;
+  title: string;
+  status: string;
+  doc_number: string;
+  notes: string;
+  conducted_by?: number | null;
+  conducted_by_name?: string;
+  audited_at: string;
+  audited_at_jalali?: string;
+  variance_count?: number;
+  items: WarehouseAuditLine[];
+}
+
+export interface PartRequisitionItem {
+  id: number;
+  req_number: string;
+  work_order_id: number | null;
+  em_log_id: number | null;
+  asset_node_id: number;
+  spare_part_id: number;
+  requested_qty: number;
+  delivered_qty: number;
+  requester_id: number;
+  requester_name: string;
+  priority: string;
+  notes: string;
+  status: 'pending' | 'in_approval' | 'ready_for_store' | 'delivered' | 'rejected';
+  current_stage_index: number;
+  approval_steps: ApprovalStepExecution[];
+  warehouse_doc_id?: number | null;
+  warehouse_doc_number?: string | null;
+  delivered_by?: number | null;
+  delivered_by_name?: string | null;
+  delivered_at?: string;
+  delivered_at_jalali?: string;
+  created_at: string;
+  created_at_jalali?: string;
+  part_code?: string;
+  part_name?: string;
+  part_unit?: string;
+  current_stock?: number;
+  part_location?: string;
+  asset_name?: string;
+  asset_code?: string;
+  wo_number?: string | null;
+  wo_title?: string | null;
+  can_approve_current_stage?: boolean;
+  can_deliver_storekeeper?: boolean;
+}
+
+export interface PurchaseRequestItem {
+  id: number;
+  pr_number: string;
+  spare_part_id: number | null;
+  part_code: string;
+  part_name: string;
+  category: string;
+  unit: string;
+  requested_qty: number;
+  received_qty: number;
+  estimated_unit_cost: number;
+  vendor_name: string;
+  asset_node_id: number | null;
+  asset_name?: string | null;
+  asset_code?: string | null;
+  part_requisition_id: number | null;
+  requester_id: number;
+  requester_name: string;
+  urgency: string;
+  justification: string;
+  status: 'pending' | 'in_approval' | 'ready_for_receive' | 'received' | 'rejected';
+  current_stage_index: number;
+  approval_steps: ApprovalStepExecution[];
+  warehouse_doc_id?: number | null;
+  warehouse_doc_number?: string | null;
+  received_by?: number | null;
+  received_by_name?: string | null;
+  received_at?: string;
+  received_at_jalali?: string;
+  created_at: string;
+  created_at_jalali?: string;
+  can_approve_current_stage?: boolean;
+  can_receive_storekeeper?: boolean;
+}
+
+export interface StorekeeperSettings {
+  allow_negative_stock: boolean;
+  auto_create_purchase_on_shortage: boolean;
+  require_doc_notes: boolean;
+  doc_prefix_in: string;
+  doc_prefix_out: string;
+  doc_prefix_adj: string;
+  doc_prefix_aud: string;
+  default_part_approval_chain: ApprovalChainStep[];
+  default_purchase_approval_chain: ApprovalChainStep[];
+  updated_at?: string;
+}
+
+export interface PersonnelDossierItem {
+  personnel_id: number;
+  dossier_id?: number | null;
+  first_name: string;
+  last_name: string;
+  full_name: string;
+  personnel_code: string;
+  phone?: string;
+  org_unit_id?: number | null;
+  org_unit_name?: string | null;
+  role_id?: number | null;
+  role_title?: string | null;
+  role_rank?: number | null;
+  is_active: boolean | number;
+  national_code: string;
+  insurance_no: string;
+  contract_type: string;
+  hire_date: string;
+  hire_date_jalali?: string;
+  education: string;
+  job_grade: string;
+  bank_account: string;
+  emergency_contact: string;
+  admin_notes: string;
+  disciplinary_notes: string;
+  attachment_count?: number;
+  updated_at?: string;
+  updated_at_jalali?: string;
+}
+
+export interface AdminAffairsSettings {
+  default_daily_work_hours: number;
+  monthly_overtime_cap_hours: number;
+  require_supervisor_before_hr: boolean;
+  require_replacement_for_swap: boolean;
+  auto_archive_rejected_days: number;
+  allowed_dossier_attachments: string[];
+  hr_notes: string;
+}
+
 export interface PersonnelMember {
   id: number;
   first_name: string;
@@ -692,9 +921,13 @@ export interface PersonnelMember {
   org_unit_division?: string | null;
   supervisor_id?: number | null;
   supervisor_name?: string | null;
+  permission_group_id?: number | null;
+  permission_group_name?: string | null;
   responsibilities: string;
   discipline_scope?: string;
+  scoped_org_unit_ids?: number[];
   scoped_asset_ids?: number[];
+  approval_chain?: ApprovalChainStep[];
   hide_parts_detail?: boolean;
   phone: string;
   username: string | null;

@@ -1,7 +1,9 @@
 import type {
   ActionTemplateItem,
+  AdminAffairsSettings,
   ApiKeyItem,
   AppLogEntry,
+  ApprovalChainStep,
   AssetLevelDefinition,
   AssetNode,
   AssetResponsibility,
@@ -27,9 +29,13 @@ import type {
   OrgUnit,
   OvertimeRecord,
   PartCategory,
+  PartRequisitionItem,
+  PermissionGroup,
   PermissionOverrideItem,
+  PersonnelDossierItem,
   PersonnelMember,
   PmSchedule,
+  PurchaseRequestItem,
   RegistrationOptionsResponse,
   ReplacementCandidate,
   ShiftCodeItem,
@@ -37,6 +43,9 @@ import type {
   ShiftRosterResponse,
   ShiftTypeItem,
   SparePart,
+  StorekeeperSettings,
+  WarehouseAuditItem,
+  WarehouseDocumentItem,
   WebhookDeliveryItem,
   WebhookItem,
   WorkOrder,
@@ -213,8 +222,11 @@ export const api = {
       shift_code_id?: number | null;
       org_unit_id?: number | null;
       supervisor_id?: number | null;
+      permission_group_id?: number | null;
       discipline_scope?: string;
+      scoped_org_unit_ids?: number[];
       scoped_asset_ids?: number[];
+      approval_chain?: ApprovalChainStep[];
       hide_parts_detail?: boolean;
       permissions?: {
         modules: string[];
@@ -596,10 +608,11 @@ export const api = {
     });
   },
 
-  listInventory(lowStockOnly = false, search = ''): Promise<{ items: SparePart[] }> {
+  listInventory(lowStockOnly = false, search = '', forWarehouse = false): Promise<{ items: SparePart[] }> {
     const sp = new URLSearchParams();
     if (lowStockOnly) sp.set('low_stock', 'true');
     if (search) sp.set('search', search);
+    if (forWarehouse) sp.set('for_warehouse', 'true');
     return requestJson(`/api/inventory?${sp.toString()}`);
   },
 
@@ -610,16 +623,159 @@ export const api = {
     });
   },
 
-  adjustStock(partId: number, delta: number): Promise<{ item: SparePart }> {
+  adjustStock(
+    partId: number,
+    delta: number,
+    meta?: { reason?: string; doc_type?: string; reference_code?: string },
+  ): Promise<{ item: SparePart }> {
     return requestJson(`/api/inventory/${partId}/adjust`, {
       method: 'POST',
-      body: JSON.stringify({ delta }),
+      body: JSON.stringify({ delta, ...(meta ?? {}) }),
     });
   },
 
   deleteSparePart(partId: number): Promise<{ deleted: boolean }> {
     return requestJson(`/api/inventory/${partId}`, {
       method: 'DELETE',
+    });
+  },
+
+  // ---------------- Storekeeper, Warehouse Docs, Audits, Requisitions & Purchase Requests ----------------
+  listWarehouseDocuments(docType = ''): Promise<{ items: WarehouseDocumentItem[] }> {
+    const qs = docType && docType !== 'all' ? `?doc_type=${encodeURIComponent(docType)}` : '';
+    return requestJson(`/api/warehouse/documents${qs}`);
+  },
+
+  createWarehouseDocument(payload: {
+    doc_type: 'receipt' | 'issue' | 'adjust';
+    title?: string;
+    notes?: string;
+    doc_date?: string;
+    doc_number?: string;
+    spare_part_id?: number;
+    qty_delta?: number;
+    items?: Array<{ spare_part_id: number; qty_delta: number; unit_cost?: number; notes?: string }>;
+  }): Promise<{ item: WarehouseDocumentItem }> {
+    return requestJson('/api/warehouse/documents', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listWarehouseAudits(): Promise<{ items: WarehouseAuditItem[] }> {
+    return requestJson('/api/warehouse/audits');
+  },
+
+  createWarehouseAudit(payload: {
+    title: string;
+    notes?: string;
+    apply_adjustments: boolean;
+    audited_at?: string;
+    items: Array<{ spare_part_id: number; counted_qty: number; reason?: string }>;
+  }): Promise<{ item: WarehouseAuditItem }> {
+    return requestJson('/api/warehouse/audits', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getStorekeeperSettings(): Promise<{ settings: StorekeeperSettings }> {
+    return requestJson('/api/storekeeper/settings');
+  },
+
+  saveStorekeeperSettings(payload: Partial<StorekeeperSettings>): Promise<{ settings: StorekeeperSettings }> {
+    return requestJson('/api/storekeeper/settings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listPartRequisitions(params?: {
+    work_order_id?: number;
+    status?: string;
+    for_storekeeper?: boolean;
+  }): Promise<{ items: PartRequisitionItem[] }> {
+    const sp = new URLSearchParams();
+    if (params?.work_order_id) sp.set('work_order_id', String(params.work_order_id));
+    if (params?.status) sp.set('status', params.status);
+    if (params?.for_storekeeper) sp.set('for_storekeeper', 'true');
+    const qs = sp.toString();
+    return requestJson(`/api/part-requisitions${qs ? `?${qs}` : ''}`);
+  },
+
+  createPartRequisition(payload: {
+    asset_node_id: number;
+    spare_part_id: number;
+    requested_qty: number;
+    work_order_id?: number | null;
+    em_log_id?: number | null;
+    priority?: string;
+    notes?: string;
+    approval_chain?: ApprovalChainStep[];
+  }): Promise<{ item: PartRequisitionItem }> {
+    return requestJson('/api/part-requisitions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  reviewPartRequisition(reqId: number, decision: 'approve' | 'reject', notes = ''): Promise<{ item: PartRequisitionItem }> {
+    return requestJson(`/api/part-requisitions/${reqId}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, notes }),
+    });
+  },
+
+  deliverPartRequisition(reqId: number, payload: { delivered_qty?: number; notes?: string }): Promise<{ item: PartRequisitionItem }> {
+    return requestJson(`/api/part-requisitions/${reqId}/deliver`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listPurchaseRequests(params?: { status?: string; for_storekeeper?: boolean }): Promise<{ items: PurchaseRequestItem[] }> {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set('status', params.status);
+    if (params?.for_storekeeper) sp.set('for_storekeeper', 'true');
+    const qs = sp.toString();
+    return requestJson(`/api/purchase-requests${qs ? `?${qs}` : ''}`);
+  },
+
+  createPurchaseRequest(payload: {
+    spare_part_id?: number | null;
+    part_code?: string;
+    part_name: string;
+    category?: string;
+    unit?: string;
+    requested_qty: number;
+    estimated_unit_cost?: number;
+    vendor_name?: string;
+    asset_node_id?: number | null;
+    part_requisition_id?: number | null;
+    urgency?: string;
+    justification?: string;
+    approval_chain?: ApprovalChainStep[];
+  }): Promise<{ item: PurchaseRequestItem }> {
+    return requestJson('/api/purchase-requests', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  reviewPurchaseRequest(prId: number, decision: 'approve' | 'reject', notes = ''): Promise<{ item: PurchaseRequestItem }> {
+    return requestJson(`/api/purchase-requests/${prId}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, notes }),
+    });
+  },
+
+  receivePurchaseRequest(
+    prId: number,
+    payload: { received_qty?: number; asset_node_id?: number | null; category?: string; location?: string; notes?: string; unit_cost?: number },
+  ): Promise<{ item: PurchaseRequestItem }> {
+    return requestJson(`/api/purchase-requests/${prId}/receive`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 
@@ -888,6 +1044,53 @@ export const api = {
     overrides: PermissionOverrideItem[];
   }): Promise<{ items: PermissionOverrideItem[] }> {
     return requestJson('/api/permissions/overrides', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listPermissionGroups(): Promise<{ items: PermissionGroup[] }> {
+    return requestJson('/api/permission-groups');
+  },
+
+  savePermissionGroup(payload: Partial<PermissionGroup>): Promise<{ item: PermissionGroup }> {
+    return requestJson('/api/permission-groups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  applyPermissionGroup(
+    groupId: number,
+    payload: { personnel_ids?: number[]; role_id?: number | null; org_unit_id?: number | null },
+  ): Promise<{ group_id: number; applied_count: number; applied_ids: number[] }> {
+    return requestJson(`/api/permission-groups/${groupId}/apply`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deletePermissionGroup(groupId: number): Promise<{ deleted: boolean }> {
+    return requestJson(`/api/permission-groups/${groupId}`, { method: 'DELETE' });
+  },
+
+  listPersonnelDossiers(): Promise<{ items: PersonnelDossierItem[] }> {
+    return requestJson('/api/admin-affairs/dossiers');
+  },
+
+  savePersonnelDossier(payload: Partial<PersonnelDossierItem>): Promise<{ item: PersonnelDossierItem }> {
+    return requestJson('/api/admin-affairs/dossiers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getAdminAffairsSettings(): Promise<{ settings: AdminAffairsSettings }> {
+    return requestJson('/api/admin-affairs/settings');
+  },
+
+  saveAdminAffairsSettings(payload: Partial<AdminAffairsSettings>): Promise<{ settings: AdminAffairsSettings }> {
+    return requestJson('/api/admin-affairs/settings', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

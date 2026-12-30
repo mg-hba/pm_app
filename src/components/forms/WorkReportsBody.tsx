@@ -4,14 +4,16 @@ import type {
   AssetNode,
   ConsumedPartRef,
   EmLog,
+  FormId,
   NotificationItem,
   PersonnelMember,
   SparePart,
   WorkOrder,
   WorkReportItem,
 } from '../../types/pm';
-import { DEFAULT_PREFS, formatDateTime, type UserLocalePrefs } from '../../i18n';
+import { canUserDo, DEFAULT_PREFS, formatDateTime, type UserLocalePrefs } from '../../i18n';
 import { getCurrentTehranDateTimeLocal } from '../../utils/jalali';
+import { JalaliDateTimePicker } from '../JalaliDatePicker';
 import { SectionDataTools } from '../SectionDataTools';
 import { TreeBrowser } from '../TreeBrowser';
 
@@ -30,6 +32,7 @@ interface WorkReportsBodyProps {
   hidePartsDetail?: boolean;
   initialTab?: string;
   prefs?: UserLocalePrefs;
+  onOpenRelatedForm?: (formId: FormId, params?: Record<string, string | number>) => void;
   onRegisterSave: (fn: () => Promise<void>) => void;
   onRegisterCancel: (fn: () => void) => void;
   onNotifySaved: (msg: string) => void;
@@ -67,12 +70,16 @@ export function WorkReportsBody({
   hidePartsDetail = false,
   initialTab = 'reports',
   prefs = DEFAULT_PREFS,
+  onOpenRelatedForm,
   onRegisterSave,
   onRegisterCancel,
   onNotifySaved,
   onNotifyError,
   onDataMutated,
 }: WorkReportsBodyProps) {
+  const canCreateReport = canUserDo(currentUser, 'work_reports', 'create');
+  const canResolveStop = canUserDo(currentUser, 'work_reports', 'edit') || canUserDo(currentUser, 'em_logs', 'edit');
+
   const resolvedAssetsTree = useMemo(
     () => (propAssetsTree && propAssetsTree.length > 0 ? propAssetsTree : buildAssetsTreeFromFlat(assets)),
     [propAssetsTree, assets],
@@ -164,7 +171,15 @@ export function WorkReportsBody({
   useEffect(() => {
     onRegisterSave(async () => {
       if (tab === 'stop_resolution') {
+        if (!canResolveStop) {
+          onNotifyError('شما مجوز ثبت فرم پایان توقف را ندارید.');
+          return;
+        }
         await handleSubmitStopResolution();
+        return;
+      }
+      if (!canCreateReport) {
+        onNotifyError('شما مجوز ثبت گزارش کار جدید را ندارید.');
         return;
       }
       if (!wrTitle.trim()) {
@@ -297,6 +312,7 @@ export function WorkReportsBody({
       {/* TAB 1: Hierarchy-Filtered Work Reports + Manual PM/Inspection Report Entry */}
       {tab === 'reports' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {canCreateReport && (
           <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40 h-fit">
             <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
               ثبت گزارش کار جدید (PM / بازرسی / عیب‌یابی)
@@ -389,8 +405,9 @@ export function WorkReportsBody({
               />
             </label>
           </div>
+          )}
 
-          <div className="lg:col-span-7 space-y-3">
+          <div className={`${canCreateReport ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
               <div className="flex flex-wrap items-center gap-3 tabular-nums">
                 <span>
@@ -508,15 +525,10 @@ export function WorkReportsBody({
             </h4>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="block space-y-1">
-                <span>زمان دقیق پایان توقف و راه‌اندازی</span>
-                <input
-                  type="datetime-local"
-                  value={stopEndAt}
-                  onChange={(e) => setStopEndAt(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-tabular"
-                />
-              </label>
+              <div className="block space-y-1">
+                <span>زمان دقیق پایان توقف و راه‌اندازی (شمسی و ساعت)</span>
+                <JalaliDateTimePicker value={stopEndAt} onChange={setStopEndAt} prefs={prefs} showNowButton disabled={!canResolveStop} />
+              </div>
               <label className="block space-y-1">
                 <span>مدت زمان واقعی انجام تعمیر (ساعت)</span>
                 <input
@@ -625,14 +637,16 @@ export function WorkReportsBody({
               />
             </label>
 
-            <button
-              type="button"
-              disabled={resolving || openEms.length === 0}
-              onClick={() => void handleSubmitStopResolution()}
-              className="w-full py-2.5 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer disabled:opacity-50"
-            >
-              {resolving ? 'در حال ثبت پایان توقف...' : 'ثبت پایان توقف، بستن دستور کار و صدور گزارش کار'}
-            </button>
+            {canResolveStop && (
+              <button
+                type="button"
+                disabled={resolving || openEms.length === 0}
+                onClick={() => void handleSubmitStopResolution()}
+                className="w-full py-2.5 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {resolving ? 'در حال ثبت پایان توقف...' : 'ثبت پایان توقف، بستن دستور کار و صدور گزارش کار'}
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -672,12 +686,36 @@ export function WorkReportsBody({
                 <div>
                   <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">{n.title}</div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    نقش اعلان: {n.notification_role === 'upper_manager' ? 'مدیر بالادستی' : 'تکنیسین تگ‌شده'} ·{' '}
-                    <span className="font-mono-tabular">{formatDateTime(n.created_at, prefs, true)}</span>
+                    نقش اعلان:{' '}
+                    {n.notification_role === 'upper_manager'
+                      ? 'مدیر بالادستی'
+                      : n.notification_role === 'storekeeper'
+                        ? 'انباردار'
+                        : n.notification_role === 'approver'
+                          ? 'مرجع تایید'
+                          : n.notification_role === 'requester'
+                            ? 'درخواست‌کننده'
+                            : 'تکنیسین تگ‌شده'}{' '}
+                    · <span className="font-mono-tabular">{formatDateTime(n.created_at, prefs, true)}</span>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  {n.em_log_id && !n.em_ended_at && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {n.link_form && onOpenRelatedForm && canUserDo(currentUser, n.link_form, 'view') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenRelatedForm(n.link_form as FormId, {
+                          ...(n.work_order_id ? { work_order_id: n.work_order_id } : {}),
+                          ...(n.part_requisition_id ? { part_requisition_id: n.part_requisition_id } : {}),
+                          ...(n.purchase_request_id ? { purchase_request_id: n.purchase_request_id } : {}),
+                        })
+                      }
+                      className="px-3 py-1 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium cursor-pointer"
+                    >
+                      باز کردن فرم مرتبط
+                    </button>
+                  )}
+                  {n.em_log_id && !n.em_ended_at && canResolveStop && (
                     <button
                       type="button"
                       onClick={() => {

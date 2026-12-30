@@ -1,5 +1,5 @@
 """
-Framework-agnostic API router for PM v0.0.0.4.3:
+Framework-agnostic API router for PM v0.0.0.5:
   - Granular RBAC (`user_can`: view, create, edit, delete, export, import, approve)
   - Strict "Invisible App" enforcement (404 on unauthorized form access, stealth developer isolation)
   - Forensic event & traceback logging (`app_logs`)
@@ -27,6 +27,7 @@ from config import (
     detect_runtime_environment,
 )
 from db_manager import (
+    AdminAffairsRepository,
     AssetsRepository,
     BackupRepository,
     IntegrationsRepository,
@@ -36,6 +37,7 @@ from db_manager import (
     PersonnelRepository,
     ShiftEngine,
     StorageRepository,
+    WarehouseRepository,
     emit_event,
     get_backend_info,
     get_connection,
@@ -69,6 +71,15 @@ def _module_for_path(clean_path: str) -> str:
         return "work_orders"
     if clean_path.startswith("/api/inventory") or clean_path.startswith("/api/part-categories"):
         return "spare_parts"
+    if (
+        clean_path.startswith("/api/storekeeper")
+        or clean_path.startswith("/api/warehouse")
+        or clean_path.startswith("/api/part-requisitions")
+        or clean_path.startswith("/api/purchase-requests")
+    ):
+        return "storekeeper"
+    if clean_path.startswith("/api/admin-affairs"):
+        return "admin_affairs"
     if clean_path.startswith("/api/em-logs"):
         return "em_logs"
     if clean_path.startswith("/api/work-reports"):
@@ -87,6 +98,7 @@ def _module_for_path(clean_path: str) -> str:
         or clean_path.startswith("/api/responsibilities")
         or clean_path.startswith("/api/leave-swaps")
         or clean_path.startswith("/api/permissions")
+        or clean_path.startswith("/api/permission-groups")
     ):
         return "personnel_org"
     return "main"
@@ -517,8 +529,11 @@ def handle_api_request(
                 "em_log": "em_logs",
                 "spare_part": "spare_parts",
                 "work_report": "work_reports",
+                "personnel_dossier": "admin_affairs",
             }
-            if not user_can(current_user, mod_map.get(etype, "assets_tree"), "edit"):
+            target_mod = mod_map.get(etype, "assets_tree")
+            can_upload = user_can(current_user, target_mod, "edit") or (etype == "spare_part" and user_can(current_user, "storekeeper", "edit"))
+            if not can_upload:
                 return json_resp({"error": "شما مجوز آپلود پیوست برای این بخش را ندارید."}, 403)
             saved = StorageRepository.save_attachment(
                 entity_type=etype,
@@ -590,18 +605,77 @@ def handle_api_request(
             "/api/shift-types",
             "/api/asset-levels",
             "/api/leave-swaps/replacement-candidates",
+            "/api/part-categories",
         ):
             allow_shared_get = True
+        elif clean_path.startswith("/api/inventory") or clean_path == "/api/part-categories":
+            allow_shared_get = user_can(current_user, "spare_parts", action_needed) or user_can(current_user, "storekeeper", action_needed)
+        elif clean_path.startswith("/api/part-requisitions"):
+            if clean_path.endswith("/review"):
+                allow_shared_get = (
+                    user_can(current_user, "storekeeper", "approve")
+                    or user_can(current_user, "work_orders", "approve")
+                    or user_can(current_user, "personnel_org", "approve")
+                    or PersonnelRepository.can_approve_users(current_user)
+                )
+            elif clean_path.endswith("/deliver"):
+                allow_shared_get = user_can(current_user, "storekeeper", "edit") or user_can(current_user, "storekeeper", "approve")
+            elif method == "POST":
+                allow_shared_get = (
+                    user_can(current_user, "storekeeper", "create")
+                    or user_can(current_user, "work_orders", "create")
+                    or user_can(current_user, "work_orders", "edit")
+                    or user_can(current_user, "spare_parts", "create")
+                )
+            else:
+                allow_shared_get = (
+                    user_can(current_user, "storekeeper", "view")
+                    or user_can(current_user, "work_orders", "view")
+                    or user_can(current_user, "spare_parts", "view")
+                )
+        elif clean_path.startswith("/api/purchase-requests"):
+            if clean_path.endswith("/review"):
+                allow_shared_get = (
+                    user_can(current_user, "storekeeper", "approve")
+                    or user_can(current_user, "work_orders", "approve")
+                    or user_can(current_user, "admin_affairs", "approve")
+                    or user_can(current_user, "personnel_org", "approve")
+                    or PersonnelRepository.can_approve_users(current_user)
+                )
+            elif clean_path.endswith("/receive"):
+                allow_shared_get = user_can(current_user, "storekeeper", "edit") or user_can(current_user, "storekeeper", "approve")
+            elif method == "POST":
+                allow_shared_get = (
+                    user_can(current_user, "storekeeper", "create")
+                    or user_can(current_user, "work_orders", "create")
+                    or user_can(current_user, "spare_parts", "create")
+                    or user_can(current_user, "admin_affairs", "create")
+                )
+            else:
+                allow_shared_get = (
+                    user_can(current_user, "storekeeper", "view")
+                    or user_can(current_user, "work_orders", "view")
+                    or user_can(current_user, "spare_parts", "view")
+                    or user_can(current_user, "admin_affairs", "view")
+                )
         elif method == "GET" and clean_path == "/api/responsibilities":
             allow_shared_get = user_can(current_user, "assets_tree", "view") or user_can(current_user, "personnel_org", "view")
         elif clean_path in ("/api/responsibilities", "/api/responsibilities/batch"):
             allow_shared_get = user_can(current_user, "assets_tree", action_needed) or user_can(current_user, "personnel_org", action_needed)
         elif clean_path.startswith("/api/leave-swaps"):
             eff_act = "approve" if clean_path.endswith("/status") else action_needed
-            allow_shared_get = user_can(current_user, "personal_events", eff_act) or user_can(current_user, "personnel_org", eff_act)
+            allow_shared_get = (
+                user_can(current_user, "personal_events", eff_act)
+                or user_can(current_user, "admin_affairs", eff_act)
+                or user_can(current_user, "personnel_org", eff_act)
+            )
         elif clean_path.startswith("/api/overtime") or clean_path.startswith("/api/personal-events"):
             eff_act = "approve" if clean_path.endswith("/status") else ("export" if clean_path.endswith("/export") else action_needed)
-            allow_shared_get = user_can(current_user, "personal_events", eff_act) or user_can(current_user, "personnel_org", eff_act)
+            allow_shared_get = (
+                user_can(current_user, "personal_events", eff_act)
+                or user_can(current_user, "admin_affairs", eff_act)
+                or user_can(current_user, "personnel_org", eff_act)
+            )
         elif method == "GET" and clean_path == "/api/integrations/custom-fields":
             allow_shared_get = True
 
@@ -726,10 +800,15 @@ def handle_api_request(
                 emit_event("work_order.completed", updated)
             return json_resp({"item": updated})
 
-        # Spare Parts Inventory
+        # Spare Parts Inventory & Storekeeper Docs / Audits / Requisitions / Purchase Requests
         if clean_path == "/api/inventory" and method == "GET":
             return json_resp({
-                "items": InventoryRepository.list_parts(qp.get("low_stock") == "true", qp.get("search", ""), user=current_user)
+                "items": InventoryRepository.list_parts(
+                    qp.get("low_stock") == "true",
+                    qp.get("search", ""),
+                    user=current_user,
+                    for_warehouse=qp.get("for_warehouse") == "true",
+                )
             })
 
         if clean_path == "/api/inventory" and method == "POST":
@@ -738,13 +817,122 @@ def handle_api_request(
 
         if clean_path.startswith("/api/inventory/") and clean_path.endswith("/adjust") and method == "POST":
             part_id = int(clean_path.split("/")[3])
-            updated = InventoryRepository.adjust_stock(part_id, float(payload.get("delta", 0)), user=current_user)
+            updated = InventoryRepository.adjust_stock(
+                part_id,
+                float(payload.get("delta", 0)),
+                user=current_user,
+                reason=str(payload.get("reason") or ""),
+                doc_type=str(payload.get("doc_type") or ""),
+                reference_code=str(payload.get("reference_code") or ""),
+            )
             emit_event("inventory.adjusted", updated)
             return json_resp({"item": updated})
 
         if clean_path.startswith("/api/inventory/") and method == "DELETE":
             part_id = int(clean_path.rsplit("/", 1)[1])
             return json_resp({"deleted": InventoryRepository.delete_part(part_id, user=current_user)})
+
+        if clean_path == "/api/warehouse/documents" and method == "GET":
+            return json_resp({"items": WarehouseRepository.list_documents(user=current_user, doc_type=qp.get("doc_type") or "")})
+
+        if clean_path == "/api/warehouse/documents" and method == "POST":
+            created = WarehouseRepository.create_manual_document(payload, user=current_user)
+            emit_event("warehouse_document.created", created)
+            return json_resp({"item": created}, 201)
+
+        if clean_path == "/api/warehouse/audits" and method == "GET":
+            return json_resp({"items": WarehouseRepository.list_audits(user=current_user)})
+
+        if clean_path == "/api/warehouse/audits" and method == "POST":
+            created = WarehouseRepository.create_audit(payload, user=current_user)
+            emit_event("warehouse_audit.created", created)
+            return json_resp({"item": created}, 201)
+
+        if clean_path == "/api/storekeeper/settings" and method == "GET":
+            return json_resp({"settings": WarehouseRepository.get_settings()})
+
+        if clean_path == "/api/storekeeper/settings" and method in ("POST", "PUT"):
+            return json_resp({"settings": WarehouseRepository.save_settings(payload, user=current_user)})
+
+        if clean_path == "/api/part-requisitions" and method == "GET":
+            wo_id_raw = qp.get("work_order_id")
+            wo_id = int(wo_id_raw) if wo_id_raw and str(wo_id_raw).isdigit() else None
+            return json_resp({
+                "items": WarehouseRepository.list_part_requisitions(
+                    user=current_user,
+                    work_order_id=wo_id,
+                    status=qp.get("status") or "",
+                    for_storekeeper=qp.get("for_storekeeper") == "true",
+                )
+            })
+
+        if clean_path == "/api/part-requisitions" and method == "POST":
+            created = WarehouseRepository.create_part_requisition(payload, user=current_user)
+            emit_event("part_requisition.created", created)
+            return json_resp({"item": created}, 201)
+
+        if clean_path.startswith("/api/part-requisitions/") and clean_path.endswith("/review") and method == "POST":
+            req_id = int(clean_path.split("/")[3])
+            updated = WarehouseRepository.review_part_requisition(
+                req_id,
+                str(payload.get("decision") or payload.get("status") or "approved"),
+                str(payload.get("notes") or ""),
+                user=current_user,
+            )
+            emit_event("part_requisition.reviewed", updated)
+            return json_resp({"item": updated})
+
+        if clean_path.startswith("/api/part-requisitions/") and clean_path.endswith("/deliver") and method == "POST":
+            req_id = int(clean_path.split("/")[3])
+            delivered_qty = float(payload["delivered_qty"]) if payload.get("delivered_qty") not in (None, "") else None
+            updated = WarehouseRepository.deliver_part_requisition(
+                req_id,
+                delivered_qty=delivered_qty,
+                notes=str(payload.get("notes") or ""),
+                user=current_user,
+            )
+            emit_event("part_requisition.delivered", updated)
+            return json_resp({"item": updated})
+
+        if clean_path == "/api/purchase-requests" and method == "GET":
+            return json_resp({
+                "items": WarehouseRepository.list_purchase_requests(
+                    user=current_user,
+                    status=qp.get("status") or "",
+                    for_storekeeper=qp.get("for_storekeeper") == "true",
+                )
+            })
+
+        if clean_path == "/api/purchase-requests" and method == "POST":
+            created = WarehouseRepository.create_purchase_request(payload, user=current_user)
+            emit_event("purchase_request.created", created)
+            return json_resp({"item": created}, 201)
+
+        if clean_path.startswith("/api/purchase-requests/") and clean_path.endswith("/review") and method == "POST":
+            pr_id = int(clean_path.split("/")[3])
+            updated = WarehouseRepository.review_purchase_request(
+                pr_id,
+                str(payload.get("decision") or payload.get("status") or "approved"),
+                str(payload.get("notes") or ""),
+                user=current_user,
+            )
+            emit_event("purchase_request.reviewed", updated)
+            return json_resp({"item": updated})
+
+        if clean_path.startswith("/api/purchase-requests/") and clean_path.endswith("/receive") and method == "POST":
+            pr_id = int(clean_path.split("/")[3])
+            recv_qty = float(payload["received_qty"]) if payload.get("received_qty") not in (None, "") else None
+            updated = WarehouseRepository.receive_purchase_request(
+                pr_id,
+                received_qty=recv_qty,
+                asset_node_id=int(payload["asset_node_id"]) if payload.get("asset_node_id") else None,
+                category=str(payload.get("category") or "مکانیکی"),
+                location=str(payload.get("location") or ""),
+                notes=str(payload.get("notes") or ""),
+                user=current_user,
+            )
+            emit_event("purchase_request.received", updated)
+            return json_resp({"item": updated})
 
         # Emergency Breakdowns (EM)
         if clean_path == "/api/em-logs/dispatch-preview":
@@ -781,33 +969,33 @@ def handle_api_request(
         # Organizational Structure Tree (org_units)
         if clean_path == "/api/org-units" and method == "GET":
             return json_resp({
-                "tree": PersonnelRepository.list_org_units_tree(),
-                "flat": PersonnelRepository.list_org_units_flat(),
+                "tree": PersonnelRepository.list_org_units_tree(actor_user=current_user),
+                "flat": PersonnelRepository.list_org_units_flat(actor_user=current_user),
                 "divisions": ORG_DIVISIONS,
             })
 
         if clean_path == "/api/org-units" and method == "POST":
-            saved = PersonnelRepository.save_org_unit(payload)
+            saved = PersonnelRepository.save_org_unit(payload, actor_user=current_user)
             return json_resp({"item": saved}, 201)
 
         if clean_path.startswith("/api/org-units/") and method == "DELETE":
             uid = int(clean_path.rsplit("/", 1)[1])
-            return json_resp({"deleted": PersonnelRepository.delete_org_unit(uid)})
+            return json_resp({"deleted": PersonnelRepository.delete_org_unit(uid, actor_user=current_user)})
 
         # Organization Roles
         if clean_path == "/api/roles" and method == "GET":
-            roles = PersonnelRepository.list_roles()
+            roles = PersonnelRepository.list_roles(actor_user=current_user)
             if not _is_developer(current_user):
                 roles = [r for r in roles if r.get("title") != "توسعه‌دهنده"]
             return json_resp({"items": roles})
 
         if clean_path == "/api/roles" and method == "POST":
-            saved = PersonnelRepository.save_role(payload)
+            saved = PersonnelRepository.save_role(payload, actor_user=current_user)
             return json_resp({"item": saved}, 201)
 
         if clean_path.startswith("/api/roles/") and method == "DELETE":
             role_id = int(clean_path.rsplit("/", 1)[1])
-            return json_resp({"deleted": PersonnelRepository.delete_role(role_id)})
+            return json_resp({"deleted": PersonnelRepository.delete_role(role_id, actor_user=current_user)})
 
         # Configurable Shift Engine + Leave/Swap
         if clean_path == "/api/shift-types" and method == "GET":
@@ -858,16 +1046,7 @@ def handle_api_request(
 
         if clean_path == "/api/leave-swaps" and method == "GET":
             pid = int(qp["personnel_id"]) if qp.get("personnel_id") and str(qp["personnel_id"]).isdigit() else None
-            if pid is None and not PersonnelRepository.can_approve_users(current_user):
-                # Allow self + subordinates view
-                all_items = PersonnelRepository.list_leave_swaps(None)
-                sub_ids = PersonnelRepository.get_subordinate_ids(int(current_user["id"])) | {int(current_user["id"])}
-                filtered = [
-                    it for it in all_items
-                    if int(it["personnel_id"]) in sub_ids or (it.get("replacement_personnel_id") and int(it["replacement_personnel_id"]) in sub_ids)
-                ]
-                return json_resp({"items": filtered})
-            return json_resp({"items": PersonnelRepository.list_leave_swaps(pid)})
+            return json_resp({"items": PersonnelRepository.list_leave_swaps(pid, actor_user=current_user)})
 
         if clean_path == "/api/leave-swaps" and method == "POST":
             saved = PersonnelRepository.create_leave_swap(payload, actor_user=current_user)
@@ -975,30 +1154,61 @@ def handle_api_request(
             )
             return json_resp({"items": items})
 
-        # Personnel (Strictly Stealth Developer Excluded)
+        # Permission Groups (گروه‌های دسترسی)
+        if clean_path == "/api/permission-groups" and method == "GET":
+            return json_resp({"items": PersonnelRepository.list_permission_groups(actor_user=current_user)})
+
+        if clean_path == "/api/permission-groups" and method == "POST":
+            saved = PersonnelRepository.save_permission_group(payload, actor_user=current_user)
+            return json_resp({"item": saved}, 201)
+
+        if clean_path.startswith("/api/permission-groups/") and clean_path.endswith("/apply") and method == "POST":
+            gid = int(clean_path.split("/")[3])
+            res = PersonnelRepository.apply_permission_group(gid, payload, actor_user=current_user)
+            return json_resp(res)
+
+        if clean_path.startswith("/api/permission-groups/") and method == "DELETE":
+            gid = int(clean_path.rsplit("/", 1)[1])
+            return json_resp({"deleted": PersonnelRepository.delete_permission_group(gid)})
+
+        # Administrative & HR Affairs (امور اداری)
+        if clean_path == "/api/admin-affairs/dossiers" and method == "GET":
+            return json_resp({"items": AdminAffairsRepository.list_dossiers(actor_user=current_user)})
+
+        if clean_path == "/api/admin-affairs/dossiers" and method == "POST":
+            saved = AdminAffairsRepository.save_dossier(payload, actor_user=current_user)
+            return json_resp({"item": saved}, 201)
+
+        if clean_path == "/api/admin-affairs/settings" and method == "GET":
+            return json_resp({"settings": AdminAffairsRepository.get_settings()})
+
+        if clean_path == "/api/admin-affairs/settings" and method in ("POST", "PUT"):
+            return json_resp({"settings": AdminAffairsRepository.save_settings(payload, user=current_user)})
+
+        # Personnel (Strictly Stealth Developer Excluded + Subordinate Scoped)
         if clean_path == "/api/personnel" and method == "GET":
-            return json_resp({"items": PersonnelRepository.list_personnel(include_developer=False)})
+            return json_resp({"items": PersonnelRepository.list_personnel(include_developer=False, actor_user=current_user)})
 
         if clean_path == "/api/personnel" and method == "POST":
             _ensure_no_privilege_escalation(current_user, payload)
-            saved = PersonnelRepository.save_person(payload)
+            saved = PersonnelRepository.save_person(payload, actor_user=current_user)
             return json_resp({"item": saved}, 201)
 
         if clean_path.startswith("/api/personnel/") and method == "DELETE":
             person_id = int(clean_path.rsplit("/", 1)[1])
-            return json_resp({"deleted": PersonnelRepository.delete_person(person_id)})
+            return json_resp({"deleted": PersonnelRepository.delete_person(person_id, actor_user=current_user)})
 
         if clean_path == "/api/responsibilities" and method == "GET":
             asset_id_param = qp.get("asset_node_id")
             aid = int(asset_id_param) if asset_id_param else None
             inc_inherited = qp.get("include_inherited", "true").lower() != "false"
             return json_resp({
-                "items": PersonnelRepository.list_asset_responsibilities(aid, include_inherited=inc_inherited),
+                "items": PersonnelRepository.list_asset_responsibilities(aid, include_inherited=inc_inherited, actor_user=current_user),
                 "roles": ASSET_RESPONSIBILITY_ROLES,
             })
 
         if clean_path == "/api/responsibilities" and method == "POST":
-            saved = PersonnelRepository.add_asset_responsibility(payload)
+            saved = PersonnelRepository.add_asset_responsibility(payload, actor_user=current_user)
             return json_resp({"item": saved}, 201)
 
         if clean_path == "/api/responsibilities/batch" and method == "POST":
@@ -1007,7 +1217,7 @@ def handle_api_request(
 
         if clean_path.startswith("/api/responsibilities/") and method == "DELETE":
             rid = int(clean_path.rsplit("/", 1)[1])
-            return json_resp({"deleted": PersonnelRepository.delete_asset_responsibility(rid)})
+            return json_resp({"deleted": PersonnelRepository.delete_asset_responsibility(rid, actor_user=current_user)})
 
         # Integrations UI Endpoints (Custom Fields, Webhooks, API Keys)
         if clean_path == "/api/integrations/custom-fields" and method == "GET":

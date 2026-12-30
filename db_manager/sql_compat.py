@@ -14,7 +14,7 @@ from .pg_wire import PgCursor, PgError, PgIntegrityError, PgRow, PgWireConnectio
 DbIntegrityError = (sqlite3.IntegrityError, PgIntegrityError)
 DbError = (sqlite3.Error, PgError)
 
-_TABLES_WITHOUT_ID = {"user_sessions"}
+_TABLES_WITHOUT_ID = {"user_sessions", "system_settings"}
 
 
 def _replace_qmarks_with_pg_params(sql: str) -> str:
@@ -222,15 +222,28 @@ def get_table_columns(conn: Any, table_name: str) -> list[str]:
 def sync_pg_sequence(conn: Any, table_name: str) -> None:
     if get_backend_type(conn) != "postgres" or table_name in _TABLES_WITHOUT_ID:
         return
+    sp = f"sp_seq_{table_name}"
     try:
-        conn._raw.execute(
-            f"""
-            SELECT setval(
-                pg_get_serial_sequence('{table_name}', 'id'),
-                COALESCE((SELECT MAX(id) FROM "{table_name}"), 1),
-                COALESCE((SELECT MAX(id) FROM "{table_name}"), 0) > 0
+        conn._raw.execute(f"SAVEPOINT {sp}")
+        seq_row = conn._raw.execute(
+            "SELECT pg_get_serial_sequence($1, 'id') AS seq_name",
+            (table_name,),
+        ).fetchone()
+        if seq_row and seq_row.get("seq_name"):
+            conn._raw.execute(
+                f"""
+                SELECT setval(
+                    $1,
+                    COALESCE((SELECT MAX(id) FROM "{table_name}"), 1),
+                    COALESCE((SELECT MAX(id) FROM "{table_name}"), 0) > 0
+                )
+                """,
+                (seq_row["seq_name"],),
             )
-            """
-        )
+        conn._raw.execute(f"RELEASE SAVEPOINT {sp}")
     except Exception:
-        pass
+        try:
+            conn._raw.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+            conn._raw.execute(f"RELEASE SAVEPOINT {sp}")
+        except Exception:
+            pass

@@ -10,6 +10,8 @@ from .backup_repo import BackupRepository
 from .shift_engine import ShiftEngine
 from .storage_repo import StorageRepository
 from .integrations_repo import IntegrationsRepository
+from .warehouse_repo import WarehouseRepository
+from .admin_affairs_repo import AdminAffairsRepository
 from .forensic_logger import install_global_crash_hooks, log_event
 from .plugins import emit_event, register_hook
 
@@ -29,6 +31,8 @@ __all__ = [
     "ShiftEngine",
     "StorageRepository",
     "IntegrationsRepository",
+    "WarehouseRepository",
+    "AdminAffairsRepository",
     "install_global_crash_hooks",
     "log_event",
     "emit_event",

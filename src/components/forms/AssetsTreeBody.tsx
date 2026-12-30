@@ -371,6 +371,14 @@ export function AssetsTreeBody({
 
   useEffect(() => {
     onRegisterSave(async () => {
+      if (draft.mode === 'create' && !canCreate) {
+        onNotifyError('شما مجوز ایجاد گره جدید در درخت دارایی را ندارید.');
+        return;
+      }
+      if (draft.mode === 'edit' && !canEdit) {
+        onNotifyError('شما مجوز ویرایش گره دارایی را ندارید.');
+        return;
+      }
       if (!draft.name.trim()) {
         onNotifyError('نام گره دارایی نمی‌تواند خالی باشد.');
         return;
@@ -1028,22 +1036,24 @@ export function AssetsTreeBody({
                       </option>
                     ))}
                   </select>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={newEqTypeName}
-                      onChange={(e) => setNewEqTypeName(e.target.value)}
-                      placeholder="افزودن نوع تجهیز جدید..."
-                      className="w-40 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleAddEquipmentType()}
-                      className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
-                    >
-                      + افزودن نوع
-                    </button>
-                  </div>
+                  {(canCreate || canEdit) && (
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={newEqTypeName}
+                        onChange={(e) => setNewEqTypeName(e.target.value)}
+                        placeholder="افزودن نوع تجهیز جدید..."
+                        className="w-40 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleAddEquipmentType()}
+                        className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+                      >
+                        + افزودن نوع
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1306,13 +1316,15 @@ export function AssetsTreeBody({
                   <span className="font-semibold text-slate-800 dark:text-slate-100">
                     مسئولین متصل به این گره ({nodeResponsibilities.length} مورد — مستقیم و ارث‌بری)
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenRelatedForm('personnel_org')}
-                    className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                  >
-                    مدیریت ساختار سازمانی و پرسنل
-                  </button>
+                  {(!currentUser || canUserDo(currentUser, 'personnel_org', 'view')) && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRelatedForm('personnel_org')}
+                      className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      مدیریت ساختار سازمانی و پرسنل
+                    </button>
+                  )}
                 </div>
 
                 {directResponsibilities.length > 0 && (
@@ -1631,27 +1643,33 @@ export function AssetsTreeBody({
 
                 <div className="pt-1 flex flex-wrap items-center gap-2">
                   <span className="text-slate-500 dark:text-slate-400 ml-1">عملیات مرتبط:</span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenRelatedForm('bom_extractor', { anchor_id: selectedNode.id })}
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    مشاهده BOM این شاخه
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenRelatedForm('work_orders', { asset_node_id: selectedNode.id })}
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    صدور دستور کار
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenRelatedForm('em_logs', { asset_node_id: selectedNode.id })}
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    ثبت توقف اضطراری
-                  </button>
+                  {(!currentUser || canUserDo(currentUser, 'bom_extractor', 'view')) && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRelatedForm('bom_extractor', { anchor_id: selectedNode.id })}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      مشاهده BOM این شاخه
+                    </button>
+                  )}
+                  {(!currentUser || canUserDo(currentUser, 'work_orders', 'create')) && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRelatedForm('work_orders', { asset_node_id: selectedNode.id })}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      صدور دستور کار
+                    </button>
+                  )}
+                  {(!currentUser || canUserDo(currentUser, 'em_logs', 'create')) && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRelatedForm('em_logs', { asset_node_id: selectedNode.id })}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      ثبت توقف اضطراری
+                    </button>
+                  )}
                 </div>
               </div>
             )}

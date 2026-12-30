@@ -1,5 +1,5 @@
 """
-Centralized configuration module for the Comprehensive PM (CMMS) System v0.0.0.4.3.
+Centralized configuration module for the Comprehensive PM (CMMS) System v0.0.0.5.
 Supports:
   - Server/Cloud PostgreSQL primary runtime (structured SQL_* / PG_* params)
   - Automatic Android (Pydroid 3 / Termux) offline SQLite fallback
@@ -15,8 +15,8 @@ from pathlib import Path
 
 APP_NAME = "سامانه جامع نگهداری و تعمیرات پیشگیرانه (PM)"
 APP_NAME_EN = "Comprehensive CMMS & Preventive Maintenance System"
-APP_VERSION = "0.0.0.4.3"
-RELEASE_DATE = "2026-12-29"
+APP_VERSION = "0.0.0.5"
+RELEASE_DATE = "2026-12-30"
 SESSION_DAYS_DEFAULT = 7
 SESSION_DAYS_REMEMBER = 30
 
@@ -136,14 +136,16 @@ ASSET_RESPONSIBILITY_ROLES: list[dict[str, str]] = [
 
 ALL_PERMISSION_MODULES: list[dict[str, str]] = [
     {"key": "main", "label": "صفحه اصلی و شاخص‌ها"},
-    {"key": "personal_events", "label": "رویدادهای پرسنل (مرخصی، اضافه‌کار و شیفت)"},
+    {"key": "personal_events", "label": "رویدادهای پرسنلی (مرخصی، اضافه‌کار و کارکرد ماهانه)"},
     {"key": "assets_tree", "label": "دارایی‌ها و ساختار درختی"},
     {"key": "bom_extractor", "label": "استخراج لیست BOM"},
     {"key": "work_orders", "label": "دستور کارها و برنامه PM"},
     {"key": "spare_parts", "label": "انبار قطعات یدکی"},
+    {"key": "storekeeper", "label": "فرم انباردار (اسناد انبار، تحویل، انبارگردانی و خرید)"},
     {"key": "em_logs", "label": "خرابی‌های اضطراری (EM)"},
-    {"key": "work_reports", "label": "گزارش کار و کارپوشه تعمیرات"},
-    {"key": "personnel_org", "label": "سازمان‌ها، پرسنل، شیفت و مرخصی"},
+    {"key": "work_reports", "label": "گزارش کار، پایان توقف و اعلان‌ها"},
+    {"key": "admin_affairs", "label": "فرم امور اداری (تاییدات، پرونده پرسنلی و تنظیمات)"},
+    {"key": "personnel_org", "label": "سازمان‌ها، پرسنل، شیفت و دسترسی‌های گروهی"},
     {"key": "integrations", "label": "یکپارچه‌سازی، فیلد سفارشی و وب‌هوک"},
     {"key": "guide", "label": "راهنمای جامع سامانه"},
     {"key": "versions_changelog", "label": "تغییرات و نسخه‌ها"},

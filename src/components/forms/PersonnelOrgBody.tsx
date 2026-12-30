@@ -1,18 +1,17 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
-import { DEFAULT_PREFS, formatDate, formatDateTime, formatDigits, type UserLocalePrefs } from '../../i18n';
+import { canUserDo, DEFAULT_PREFS, formatDate, formatDateTime, type UserLocalePrefs } from '../../i18n';
 import type {
+  ApprovalChainStep,
   AssetNode,
   AssetResponsibility,
   LeaveSwapItem,
-  MonthlyPersonnelSummary,
   OrgRole,
   OrgUnit,
-  OvertimeRecord,
   PermissionAction,
+  PermissionGroup,
   PermissionOverrideItem,
   PersonnelMember,
-  ReplacementCandidate,
   ShiftCodeItem,
   ShiftItem,
   ShiftRosterResponse,
@@ -20,13 +19,7 @@ import type {
   ShiftTypeItem,
   UserPermissions,
 } from '../../types/pm';
-import {
-  JALALI_MONTHS_FA,
-  getCurrentJalaliYM,
-  getCurrentTehranDateIso,
-  getCurrentTehranTimeHm,
-  jalaliMonthBounds,
-} from '../../utils/jalali';
+import { getCurrentTehranDateIso, getCurrentTehranTimeHm } from '../../utils/jalali';
 import { JalaliDatePicker } from '../JalaliDatePicker';
 import { SectionDataTools } from '../SectionDataTools';
 import { TreeBrowser } from '../TreeBrowser';
@@ -50,11 +43,12 @@ const RESPONSIBILITY_ROLES = [
   { key: 'technical', label: 'مسئول تعمیرات' },
 ] as const;
 
-const OVERTIME_TYPES_FA: Array<{ key: string; label: string }> = [
-  { key: 'regular', label: 'اضافه‌کار عادی' },
-  { key: 'night', label: 'اضافه‌کار شب‌کاری' },
-  { key: 'holiday', label: 'اضافه‌کار تعطیل‌کاری' },
-  { key: 'emergency', label: 'اضافه‌کار اضطراری (رفع خرابی)' },
+const APPROVER_MODE_LABELS: Array<{ key: ApprovalChainStep['approver_mode']; label: string }> = [
+  { key: 'direct_supervisor', label: 'سرپرست / مدیر مستقیم' },
+  { key: 'unit_manager', label: 'مدیر واحد سازمانی' },
+  { key: 'upper_manager', label: 'مدیر بالادستی (رده ۱ و ۲)' },
+  { key: 'role', label: 'سمت مشخص' },
+  { key: 'person', label: 'فرد مشخص' },
 ];
 
 interface PersonnelOrgBodyProps {
@@ -67,6 +61,7 @@ interface PersonnelOrgBodyProps {
   initialPersonnel: PersonnelMember[];
   initialPendingApprovals?: PersonnelMember[];
   initialLeaveSwaps?: LeaveSwapItem[];
+  initialPermissionGroups?: PermissionGroup[];
   initialResponsibilities: AssetResponsibility[];
   initialOrgUnitsTree?: OrgUnit[];
   initialOrgUnitsFlat?: OrgUnit[];
@@ -135,7 +130,7 @@ export function PersonnelOrgBody({
   disciplines = ['همه', 'برقی', 'مکانیکی', 'هیدرولیک', 'ابزار دقیق', 'تاسیسات', 'نرم‌افزار / PLC'],
   initialPersonnel,
   initialPendingApprovals = [],
-  initialLeaveSwaps = [],
+  initialPermissionGroups = [],
   initialResponsibilities,
   initialOrgUnitsTree = [],
   initialOrgUnitsFlat = [],
@@ -155,13 +150,21 @@ export function PersonnelOrgBody({
   onDataMutated,
   onRefreshAppAuth,
 }: PersonnelOrgBodyProps) {
-  const isApprover = Boolean(canApproveUsers || currentUserIsDeveloper || currentUser?.permissions?.is_admin);
+  const canCreate = !currentUser || canUserDo(currentUser, 'personnel_org', 'create');
+  const canEdit = !currentUser || canUserDo(currentUser, 'personnel_org', 'edit');
+  const canDelete = !currentUser || canUserDo(currentUser, 'personnel_org', 'delete');
+  const isApprover = Boolean(
+    canApproveUsers ||
+      currentUserIsDeveloper ||
+      currentUser?.permissions?.is_admin ||
+      (currentUser && canUserDo(currentUser, 'personnel_org', 'approve')),
+  );
   const resolvedAssetsTree =
     propAssetsTree && propAssetsTree.length > 0 ? propAssetsTree : flatAssetsToTree(assets);
 
   const [tab, setTab] = useState<
-    'org_tree' | 'approvals' | 'personnel' | 'roles' | 'shifts' | 'leave_swaps' | 'overtime_hr' | 'responsibilities'
-  >(initialPendingApprovals.length > 0 && canApproveUsers ? 'approvals' : 'org_tree');
+    'org_tree' | 'approvals' | 'personnel' | 'permission_groups' | 'roles' | 'shifts' | 'responsibilities'
+  >(initialPendingApprovals.length > 0 && isApprover ? 'approvals' : 'org_tree');
 
   const [roles, setRoles] = useState<OrgRole[]>(initialRoles);
   const [shifts, setShifts] = useState<ShiftItem[]>(initialShifts);
@@ -169,6 +172,7 @@ export function PersonnelOrgBody({
   const [shiftCodes, setShiftCodes] = useState<ShiftCodeItem[]>(initialShiftCodes);
   const [roster, setRoster] = useState<ShiftRosterResponse | null>(initialRoster);
   const [personnel, setPersonnel] = useState<PersonnelMember[]>(initialPersonnel);
+  const [permissionGroups, setPermissionGroups] = useState<PermissionGroup[]>(initialPermissionGroups);
   const [orgUnitsTree, setOrgUnitsTree] = useState<OrgUnit[]>(initialOrgUnitsTree);
   const [orgUnitsFlat, setOrgUnitsFlat] = useState<OrgUnit[]>(initialOrgUnitsFlat);
   const [responsibilities, setResponsibilities] = useState<AssetResponsibility[]>(initialResponsibilities);
@@ -199,8 +203,11 @@ export function PersonnelOrgBody({
         shift_code_id: string;
         org_unit_id: string;
         supervisor_id: string;
+        permission_group_id: string;
         discipline_scope: string;
+        scoped_org_unit_ids: number[];
         scoped_asset_ids: number[];
+        approval_chain: ApprovalChainStep[];
         hide_parts_detail: boolean;
         modules: string[];
         can_edit: boolean;
@@ -224,8 +231,11 @@ export function PersonnelOrgBody({
     initialOrgUnitsFlat[0] ? String(initialOrgUnitsFlat[0].id) : '',
   );
   const [supervisorId, setSupervisorId] = useState<string>('');
+  const [personPermGroupId, setPersonPermGroupId] = useState<string>('');
   const [disciplineScope, setDisciplineScope] = useState<string>('همه');
+  const [scopedOrgUnitIds, setScopedOrgUnitIds] = useState<number[]>([]);
   const [scopedAssetIds, setScopedAssetIds] = useState<number[]>([]);
+  const [personApprovalChain, setPersonApprovalChain] = useState<ApprovalChainStep[]>([]);
   const [hidePartsDetail, setHidePartsDetail] = useState<boolean>(false);
   const [personDuties, setPersonDuties] = useState('');
   const [phone, setPhone] = useState('');
@@ -240,6 +250,37 @@ export function PersonnelOrgBody({
     is_admin: false,
   });
 
+  // Permission Groups («ایجاد دسترسی‌های گروهی») State
+  const [editGroupId, setEditGroupId] = useState<number | null>(null);
+  const [grpName, setGrpName] = useState('');
+  const [grpDesc, setGrpDesc] = useState('');
+  const [grpTargetRoleId, setGrpTargetRoleId] = useState('');
+  const [grpScopeMode, setGrpScopeMode] = useState<'subordinate' | 'unit' | 'all'>('subordinate');
+  const [grpScopedOrgUnitIds, setGrpScopedOrgUnitIds] = useState<number[]>([]);
+  const [grpScopedAssetIds, setGrpScopedAssetIds] = useState<number[]>([]);
+  const [grpIsAdmin, setGrpIsAdmin] = useState(false);
+  const [grpActions, setGrpActions] = useState<Record<string, Record<PermissionAction, boolean>>>(() => {
+    const out: Record<string, Record<PermissionAction, boolean>> = {};
+    permissionModules.forEach((m) => {
+      out[m.key] = {
+        view: m.key !== 'personnel_org' && m.key !== 'developer',
+        create: false,
+        edit: false,
+        delete: false,
+        export: false,
+        import: false,
+        approve: false,
+      };
+    });
+    return out;
+  });
+  const [grpApprovalChain, setGrpApprovalChain] = useState<ApprovalChainStep[]>([]);
+  const [applyTargetGroupId, setApplyTargetGroupId] = useState<number | null>(initialPermissionGroups[0]?.id ?? null);
+  const [applyPersonIds, setApplyPersonIds] = useState<number[]>([]);
+  const [applyRoleId, setApplyRoleId] = useState<string>('');
+  const [applyOrgUnitId, setApplyOrgUnitId] = useState<string>('');
+  const [applyBusy, setApplyBusy] = useState(false);
+
   // Role Draft
   const [editRoleId, setEditRoleId] = useState<number | null>(null);
   const [roleTitle, setRoleTitle] = useState('');
@@ -250,31 +291,21 @@ export function PersonnelOrgBody({
   const [quickRoleTitle, setQuickRoleTitle] = useState('');
   const [quickRoleRank, setQuickRoleRank] = useState<number>(5);
 
-  // Configurable Shift Type + Rotation Sequence State
+  // Configurable Shift Type + Rotation Sequence State (clean empty defaults when zero shifts exist)
   const [editShiftTypeId, setEditShiftTypeId] = useState<number | null>(
     initialShiftTypes[0]?.id ?? null,
   );
-  const [stName, setStName] = useState(initialShiftTypes[0]?.name ?? 'سیستم ۴ شیفت ۱۲ ساعته');
-  const [stShiftCount, setStShiftCount] = useState<number>(initialShiftTypes[0]?.shift_count ?? 4);
-  const [stHoursPerShift, setStHoursPerShift] = useState<number>(initialShiftTypes[0]?.hours_per_shift ?? 12);
-  const [stCycleDays, setStCycleDays] = useState<number>(initialShiftTypes[0]?.cycle_days ?? 4);
+  const [stName, setStName] = useState(initialShiftTypes[0]?.name ?? '');
+  const [stShiftCount, setStShiftCount] = useState<number>(initialShiftTypes[0]?.shift_count ?? 3);
+  const [stHoursPerShift, setStHoursPerShift] = useState<number>(initialShiftTypes[0]?.hours_per_shift ?? 8);
+  const [stCycleDays, setStCycleDays] = useState<number>(initialShiftTypes[0]?.cycle_days ?? 3);
   const [stCycleStart, setStCycleStart] = useState<string>(
     initialShiftTypes[0]?.cycle_start_date ?? getCurrentTehranDateIso(),
   );
   const [stNotes, setStNotes] = useState<string>(initialShiftTypes[0]?.notes ?? '');
-  const [stSlots, setStSlots] = useState<ShiftSlot[]>(
-    initialShiftTypes[0]?.slots ?? [
-      { slot_key: 'day12', label: 'شیفت روزکار', start_time: '07:00', end_time: '19:00' },
-      { slot_key: 'night12', label: 'شیفت شب‌کار', start_time: '19:00', end_time: '07:00' },
-    ],
-  );
+  const [stSlots, setStSlots] = useState<ShiftSlot[]>(initialShiftTypes[0]?.slots ?? []);
   const [stCodes, setStCodes] = useState<Array<{ code: string; label: string }>>(
-    initialShiftTypes[0]?.codes?.map((c) => ({ code: c.code, label: c.label })) ?? [
-      { code: '41', label: 'کد ۴۱' },
-      { code: '42', label: 'کد ۴۲' },
-      { code: '43', label: 'کد ۴۳' },
-      { code: '44', label: 'کد ۴۴' },
-    ],
+    initialShiftTypes[0]?.codes?.map((c) => ({ code: c.code, label: c.label })) ?? [],
   );
   const [stRotationMap, setStRotationMap] = useState<Record<string, string>>(() => {
     const m: Record<string, string> = {};
@@ -317,40 +348,6 @@ export function PersonnelOrgBody({
   } | null>(null);
   const [issuingRecoveryId, setIssuingRecoveryId] = useState<number | null>(null);
 
-  // Leave / Shift Swap State
-  const [leaveSwaps, setLeaveSwaps] = useState<LeaveSwapItem[]>(initialLeaveSwaps);
-  const [lsPersonId, setLsPersonId] = useState<number>(
-    isApprover ? initialPersonnel[0]?.id || 0 : currentUser?.id || initialPersonnel[0]?.id || 0,
-  );
-  const [lsReplId, setLsReplId] = useState<number | ''>('');
-  const [lsCandidates, setLsCandidates] = useState<ReplacementCandidate[]>([]);
-  const [lsType, setLsType] = useState<'leave' | 'swap'>('leave');
-  const [lsStartDate, setLsStartDate] = useState<string>(getCurrentTehranDateIso);
-  const [lsEndDate, setLsEndDate] = useState<string>(getCurrentTehranDateIso);
-  const [lsStartTime, setLsStartTime] = useState<string>('00:00');
-  const [lsEndTime, setLsEndTime] = useState<string>('23:59');
-  const [lsStatus, setLsStatus] = useState<'pending' | 'approved' | 'rejected'>(
-    isApprover ? 'approved' : 'pending',
-  );
-  const [lsReason, setLsReason] = useState<string>('');
-
-  // Overtime & Monthly HR Report State
-  const [curJYear, curJMonth] = getCurrentJalaliYM();
-  const [hrYear, setHrYear] = useState<number>(curJYear);
-  const [hrMonth, setHrMonth] = useState<number>(curJMonth);
-  const [hrFilterPersonId, setHrFilterPersonId] = useState<number | ''>('');
-  const [hrOvertimeItems, setHrOvertimeItems] = useState<OvertimeRecord[]>([]);
-  const [hrSummary, setHrSummary] = useState<MonthlyPersonnelSummary | null>(null);
-  const [hrLoading, setHrLoading] = useState(false);
-  const [hrExporting, setHrExporting] = useState(false);
-  const [hrOtPersonId, setHrOtPersonId] = useState<number>(currentUser?.id || initialPersonnel[0]?.id || 0);
-  const [hrOtDate, setHrOtDate] = useState<string>(getCurrentTehranDateIso);
-  const [hrOtStartTime, setHrOtStartTime] = useState('15:00');
-  const [hrOtEndTime, setHrOtEndTime] = useState('17:00');
-  const [hrOtHours, setHrOtHours] = useState<number>(2);
-  const [hrOtType, setHrOtType] = useState<string>('regular');
-  const [hrOtDesc, setHrOtDesc] = useState<string>('');
-
   // Granular Per-User / Per-Session Permission Overrides
   const [overridesList, setOverridesList] = useState<PermissionOverrideItem[]>([]);
   const [activeSessions, setActiveSessions] = useState<
@@ -372,7 +369,7 @@ export function PersonnelOrgBody({
   const pendingApprovals = personnel.filter((p) => p.approval_status === 'pending');
 
   const refreshAll = async () => {
-    const [rRes, sRes, stRes, scRes, pRes, respRes, ouRes, lsRes, rosterRes] = await Promise.all([
+    const [rRes, sRes, stRes, scRes, pRes, respRes, ouRes, pgRes, rosterRes] = await Promise.all([
       api.listRoles(),
       api.listShifts(),
       api.listShiftTypes(),
@@ -380,7 +377,7 @@ export function PersonnelOrgBody({
       api.listPersonnel(),
       api.listResponsibilities(undefined, false),
       api.listOrgUnits(),
-      api.listLeaveSwaps(),
+      api.listPermissionGroups().catch(() => ({ items: [] as PermissionGroup[] })),
       api.calculateShiftRoster({
         date: rosterDate,
         time: rosterTime,
@@ -396,13 +393,28 @@ export function PersonnelOrgBody({
     setResponsibilities(respRes.items);
     setOrgUnitsTree(ouRes.tree);
     setOrgUnitsFlat(ouRes.flat);
-    setLeaveSwaps(lsRes.items);
+    setPermissionGroups(pgRes.items);
+    if (!applyTargetGroupId && pgRes.items[0]) {
+      setApplyTargetGroupId(pgRes.items[0].id);
+    }
     setRoster(rosterRes);
     if (respAssetId) {
       const selRes = await api.listResponsibilities(respAssetId, true);
       setSelectedAssetResps(selRes.items);
     }
   };
+
+  useEffect(() => {
+    if (initialPermissionGroups.length === 0) {
+      void api
+        .listPermissionGroups()
+        .then((res) => {
+          setPermissionGroups(res.items);
+          if (res.items[0]) setApplyTargetGroupId((prev) => prev ?? res.items[0].id);
+        })
+        .catch(() => {});
+    }
+  }, [initialPermissionGroups.length]);
 
   const loadOverridesForPerson = async (personId: number) => {
     try {
@@ -425,50 +437,6 @@ export function PersonnelOrgBody({
         });
     }
   }, [respAssetId]);
-
-  useEffect(() => {
-    if (tab !== 'leave_swaps') return;
-    const targetId = isApprover ? lsPersonId : currentUser?.id || lsPersonId;
-    if (!targetId) return;
-    if (!isApprover && currentUser?.id && lsPersonId !== currentUser.id) {
-      setLsPersonId(currentUser.id);
-    }
-    void api
-      .getReplacementCandidates(targetId)
-      .then((res) => setLsCandidates(res.items))
-      .catch(() => setLsCandidates([]));
-  }, [tab, lsPersonId, isApprover, currentUser?.id]);
-
-  const reloadOvertimeHr = async (y = hrYear, m = hrMonth, filterPid = hrFilterPersonId) => {
-    setHrLoading(true);
-    try {
-      const [dateFrom, dateTo] = jalaliMonthBounds(y, m);
-      const [otRes, sumRes] = await Promise.all([
-        api.listOvertime({
-          date_from: dateFrom,
-          date_to: dateTo,
-          personnel_id: filterPid === '' ? undefined : filterPid,
-        }),
-        api.getMonthlyPersonalSummary({
-          year: y,
-          month: m,
-          personnel_id: filterPid === '' ? undefined : filterPid,
-        }),
-      ]);
-      setHrOvertimeItems(otRes.items);
-      setHrSummary(sumRes);
-    } catch {
-      // ignore
-    } finally {
-      setHrLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (tab === 'overtime_hr') {
-      void reloadOvertimeHr(hrYear, hrMonth, hrFilterPersonId);
-    }
-  }, [tab, hrYear, hrMonth, hrFilterPersonId]);
 
   const loadShiftTypeIntoEditor = (st: ShiftTypeItem) => {
     setEditShiftTypeId(st.id);
@@ -555,8 +523,11 @@ export function PersonnelOrgBody({
     setShiftCodeId(shiftCodes[0] ? String(shiftCodes[0].id) : '');
     setPersonOrgUnitId(orgUnitsFlat[0] ? String(orgUnitsFlat[0].id) : '');
     setSupervisorId('');
+    setPersonPermGroupId('');
     setDisciplineScope('همه');
+    setScopedOrgUnitIds([]);
     setScopedAssetIds([]);
+    setPersonApprovalChain([]);
     setHidePartsDetail(false);
     setPersonDuties('');
     setPhone('');
@@ -569,6 +540,85 @@ export function PersonnelOrgBody({
       can_delete: false,
       is_admin: false,
     });
+  };
+
+  const resetGroupDraft = () => {
+    setEditGroupId(null);
+    setGrpName('');
+    setGrpDesc('');
+    setGrpTargetRoleId('');
+    setGrpScopeMode('subordinate');
+    setGrpScopedOrgUnitIds([]);
+    setGrpScopedAssetIds([]);
+    setGrpIsAdmin(false);
+    setGrpApprovalChain([]);
+    const fresh: Record<string, Record<PermissionAction, boolean>> = {};
+    permissionModules.forEach((m) => {
+      fresh[m.key] = {
+        view: m.key !== 'personnel_org' && m.key !== 'developer',
+        create: false,
+        edit: false,
+        delete: false,
+        export: false,
+        import: false,
+        approve: false,
+      };
+    });
+    setGrpActions(fresh);
+  };
+
+  const loadGroupIntoDraft = (g: PermissionGroup) => {
+    setEditGroupId(g.id);
+    setGrpName(g.name);
+    setGrpDesc(g.description || '');
+    setGrpTargetRoleId(g.target_role_id ? String(g.target_role_id) : '');
+    setGrpScopeMode(g.scope_mode || 'subordinate');
+    setGrpScopedOrgUnitIds(g.scoped_org_unit_ids ?? []);
+    setGrpScopedAssetIds(g.scoped_asset_ids ?? []);
+    setGrpIsAdmin(Boolean(g.permissions?.is_admin));
+    setGrpApprovalChain(g.approval_chain ?? []);
+    const built: Record<string, Record<PermissionAction, boolean>> = {};
+    const mods = g.permissions?.modules ?? [];
+    const actionsMap = g.permissions?.actions ?? {};
+    permissionModules.forEach((m) => {
+      const a = actionsMap[m.key];
+      const modEnabled = mods.includes(m.key);
+      built[m.key] = {
+        view: a?.view ?? modEnabled,
+        create: a?.create ?? (modEnabled && Boolean(g.permissions?.can_edit)),
+        edit: a?.edit ?? (modEnabled && Boolean(g.permissions?.can_edit)),
+        delete: a?.delete ?? (modEnabled && Boolean(g.permissions?.can_delete)),
+        export: a?.export ?? modEnabled,
+        import: a?.import ?? false,
+        approve: a?.approve ?? false,
+      };
+    });
+    setGrpActions(built);
+  };
+
+  const buildGroupPayload = () => {
+    const enabledModules = permissionModules
+      .filter((m) => grpIsAdmin || grpActions[m.key]?.view)
+      .map((m) => m.key);
+    const anyEdit = grpIsAdmin || Object.values(grpActions).some((a) => a.create || a.edit);
+    const anyDelete = grpIsAdmin || Object.values(grpActions).some((a) => a.delete);
+    return {
+      id: editGroupId ?? undefined,
+      name: grpName.trim(),
+      description: grpDesc.trim(),
+      target_role_id: grpTargetRoleId ? Number(grpTargetRoleId) : null,
+      scope_mode: grpScopeMode,
+      scoped_org_unit_ids: grpScopedOrgUnitIds,
+      scoped_asset_ids: grpScopedAssetIds,
+      approval_chain: grpApprovalChain.map((s, idx) => ({ ...s, order: idx + 1 })),
+      permissions: {
+        modules: enabledModules,
+        can_edit: anyEdit,
+        can_delete: anyDelete,
+        is_admin: grpIsAdmin,
+        actions: grpActions,
+      },
+    };
   };
 
   const resetRoleDraft = () => {
@@ -590,6 +640,14 @@ export function PersonnelOrgBody({
   useEffect(() => {
     onRegisterSave(async () => {
       if (tab === 'org_tree') {
+        if (editOrgId && !canEdit) {
+          onNotifyError('شما مجوز ویرایش واحد سازمانی را ندارید.');
+          return;
+        }
+        if (!editOrgId && !canCreate) {
+          onNotifyError('شما مجوز ایجاد واحد سازمانی جدید را ندارید.');
+          return;
+        }
         if (!orgName.trim()) {
           onNotifyError('نام واحد / بخش سازمانی نمی‌تواند خالی باشد.');
           return;
@@ -608,6 +666,14 @@ export function PersonnelOrgBody({
         onDataMutated();
         onNotifySaved(editOrgId ? 'واحد سازمانی ویرایش شد.' : 'واحد سازمانی جدید در درخت اضافه شد.');
       } else if (tab === 'personnel') {
+        if (editPersonId && !canEdit) {
+          onNotifyError('شما مجوز ویرایش اطلاعات پرسنل را ندارید.');
+          return;
+        }
+        if (!editPersonId && !canCreate) {
+          onNotifyError('شما مجوز ثبت پرسنل جدید را ندارید.');
+          return;
+        }
         if (!firstName.trim() || !lastName.trim() || !personnelCode.trim()) {
           onNotifyError('نام، نام خانوادگی و شماره پرسنلی الزامی هستند.');
           return;
@@ -622,8 +688,11 @@ export function PersonnelOrgBody({
           shift_code_id: shiftCodeId ? Number(shiftCodeId) : null,
           org_unit_id: personOrgUnitId ? Number(personOrgUnitId) : null,
           supervisor_id: supervisorId ? Number(supervisorId) : null,
+          permission_group_id: personPermGroupId ? Number(personPermGroupId) : null,
           discipline_scope: disciplineScope,
+          scoped_org_unit_ids: scopedOrgUnitIds,
           scoped_asset_ids: scopedAssetIds,
+          approval_chain: personApprovalChain.map((s, idx) => ({ ...s, order: idx + 1 })),
           hide_parts_detail: hidePartsDetail,
           responsibilities: personDuties,
           phone,
@@ -637,7 +706,30 @@ export function PersonnelOrgBody({
         await refreshAll();
         onDataMutated();
         onNotifySaved(editPersonId ? 'اطلاعات پرسنل و دسترسی‌های بخشی/تخصصی ویرایش شد.' : 'پرسنل جدید ثبت شد.');
+      } else if (tab === 'permission_groups') {
+        if (editGroupId && !canEdit) {
+          onNotifyError('شما مجوز ویرایش گروه دسترسی را ندارید.');
+          return;
+        }
+        if (!editGroupId && !canCreate) {
+          onNotifyError('شما مجوز ایجاد گروه دسترسی جدید را ندارید.');
+          return;
+        }
+        if (!grpName.trim()) {
+          onNotifyError('نام گروه دسترسی را وارد کنید.');
+          return;
+        }
+        const saved = await api.savePermissionGroup(buildGroupPayload());
+        await refreshAll();
+        loadGroupIntoDraft(saved.item);
+        setApplyTargetGroupId(saved.item.id);
+        onDataMutated();
+        onNotifySaved(`گروه دسترسی «${saved.item.name}» ذخیره شد.`);
       } else if (tab === 'roles') {
+        if ((editRoleId && !canEdit) || (!editRoleId && !canCreate)) {
+          onNotifyError('شما مجوز ثبت یا ویرایش سمت سازمانی را ندارید.');
+          return;
+        }
         if (!roleTitle.trim()) {
           onNotifyError('عنوان سمت سازمانی را وارد کنید.');
           return;
@@ -653,8 +745,16 @@ export function PersonnelOrgBody({
         await refreshAll();
         onNotifySaved('سمت سازمانی در سلسله‌مراتب ذخیره شد.');
       } else if (tab === 'shifts') {
+        if (!canCreate && !canEdit) {
+          onNotifyError('شما مجوز ثبت یا ویرایش سیستم شیفت را ندارید.');
+          return;
+        }
         if (!stName.trim()) {
           onNotifyError('نام سیستم شیفت را وارد کنید.');
+          return;
+        }
+        if (stSlots.length === 0 || stCodes.length === 0) {
+          onNotifyError('حداقل یک نوبت ساعتی و یک کد شیفت را از صفر تعریف یا از الگوهای آماده انتخاب کنید.');
           return;
         }
         const entries: Array<{ day_index: number; code: string; slot_key: string }> = [];
@@ -684,6 +784,10 @@ export function PersonnelOrgBody({
         loadShiftTypeIntoEditor(saved.item);
         onNotifySaved('سیستم شیفت، کدها و جدول چرخه نوبت‌کاری ذخیره و محاسبه‌گر به‌روز شد.');
       } else if (tab === 'responsibilities') {
+        if (!canCreate && !canEdit) {
+          onNotifyError('شما مجوز انتساب مسئولیت به تجهیزات را ندارید.');
+          return;
+        }
         if (!respTitle.trim()) {
           onNotifyError('عنوان وظیفه / مسئولیت روی تجهیز را وارد کنید.');
           return;
@@ -708,6 +812,7 @@ export function PersonnelOrgBody({
         if (selectedOrgUnit) loadOrgUnitIntoDraft(selectedOrgUnit);
         else startNewOrgUnit(null);
       } else if (tab === 'personnel') resetPersonDraft();
+      else if (tab === 'permission_groups') resetGroupDraft();
       else if (tab === 'roles') resetRoleDraft();
       else if (tab === 'shifts' && shiftTypes[0]) loadShiftTypeIntoEditor(shiftTypes[0]);
       else {
@@ -718,6 +823,8 @@ export function PersonnelOrgBody({
     });
   }, [
     tab,
+    canCreate,
+    canEdit,
     editOrgId,
     orgName,
     orgCode,
@@ -735,8 +842,11 @@ export function PersonnelOrgBody({
     shiftCodeId,
     personOrgUnitId,
     supervisorId,
+    personPermGroupId,
     disciplineScope,
+    scopedOrgUnitIds,
     scopedAssetIds,
+    personApprovalChain,
     hidePartsDetail,
     personDuties,
     phone,
@@ -744,6 +854,16 @@ export function PersonnelOrgBody({
     password,
     isActive,
     perms,
+    editGroupId,
+    grpName,
+    grpDesc,
+    grpTargetRoleId,
+    grpScopeMode,
+    grpScopedOrgUnitIds,
+    grpScopedAssetIds,
+    grpIsAdmin,
+    grpActions,
+    grpApprovalChain,
     editRoleId,
     roleTitle,
     roleRank,
@@ -793,10 +913,13 @@ export function PersonnelOrgBody({
             : '',
         org_unit_id: p.org_unit_id ? String(p.org_unit_id) : orgUnitsFlat[0] ? String(orgUnitsFlat[0].id) : '',
         supervisor_id: p.supervisor_id ? String(p.supervisor_id) : '',
+        permission_group_id: p.permission_group_id ? String(p.permission_group_id) : '',
         discipline_scope: p.discipline_scope || 'همه',
+        scoped_org_unit_ids: p.scoped_org_unit_ids ?? [],
         scoped_asset_ids: p.scoped_asset_ids ?? [],
+        approval_chain: p.approval_chain ?? [],
         hide_parts_detail: Boolean(p.hide_parts_detail),
-        modules: p.permissions?.modules ?? ['assets_tree', 'work_orders', 'em_logs', 'work_reports'],
+        modules: p.permissions?.modules ?? ['assets_tree', 'work_orders', 'em_logs', 'work_reports', 'personal_events'],
         can_edit: p.permissions?.can_edit ?? true,
         can_delete: p.permissions?.can_delete ?? false,
         is_admin: false,
@@ -805,6 +928,7 @@ export function PersonnelOrgBody({
   };
 
   const handleDecision = async (person: PersonnelMember, action: 'approve' | 'reject') => {
+    if (!isApprover) return;
     const d = getApprovalDraft(person);
     try {
       await api.approvePersonnel(person.id, {
@@ -814,8 +938,11 @@ export function PersonnelOrgBody({
         shift_code_id: d.shift_code_id ? Number(d.shift_code_id) : null,
         org_unit_id: d.org_unit_id ? Number(d.org_unit_id) : null,
         supervisor_id: d.supervisor_id ? Number(d.supervisor_id) : null,
+        permission_group_id: d.permission_group_id ? Number(d.permission_group_id) : null,
         discipline_scope: d.discipline_scope,
+        scoped_org_unit_ids: d.scoped_org_unit_ids,
         scoped_asset_ids: d.scoped_asset_ids,
+        approval_chain: d.approval_chain,
         hide_parts_detail: d.hide_parts_detail,
         permissions: {
           modules: d.modules,
@@ -887,16 +1014,19 @@ export function PersonnelOrgBody({
       <div className="no-print flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800 w-fit">
         {[
           { id: 'org_tree', label: `ساختار درختی سازمان (${orgUnitsFlat.length})` },
-          {
-            id: 'approvals',
-            label: `تایید ثبت‌نام‌ها (${pendingApprovals.length})`,
-            highlight: pendingApprovals.length > 0,
-          },
+          ...(isApprover || pendingApprovals.length > 0
+            ? [
+                {
+                  id: 'approvals',
+                  label: `تایید ثبت‌نام‌ها (${pendingApprovals.length})`,
+                  highlight: pendingApprovals.length > 0,
+                },
+              ]
+            : []),
           { id: 'personnel', label: `پرسنل و دسترسی ورود (${personnel.length})` },
+          { id: 'permission_groups', label: `ایجاد دسترسی‌های گروهی (${permissionGroups.length})` },
           { id: 'roles', label: `سمت‌ها و مشاغل (${availableRoles.length})` },
           { id: 'shifts', label: `شیفت‌ها و کدهای نوبت‌کاری (${shiftTypes.length})` },
-          { id: 'leave_swaps', label: `مرخصی و جایگزینی شیفت (${leaveSwaps.length})` },
-          { id: 'overtime_hr', label: 'اضافه‌کار و کارکرد ماهانه' },
           { id: 'responsibilities', label: `اتصال به تجهیزات و توارث (${responsibilities.length})` },
         ].map((t) => (
           <button
@@ -919,7 +1049,7 @@ export function PersonnelOrgBody({
       {/* TAB 1: Organizational Structure Tree (separable by division: فنی، تولید، کنترل کیفی...) */}
       {tab === 'org_tree' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-6 space-y-3">
+          <div className={`${(editOrgId ? canEdit : canCreate) ? 'lg:col-span-6' : 'lg:col-span-12'} space-y-3`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <select
                 value={divisionFilter}
@@ -933,24 +1063,26 @@ export function PersonnelOrgBody({
                   </option>
                 ))}
               </select>
-              <div className="flex items-center gap-1.5">
-                {selectedOrgUnit && (
+              {canCreate && (
+                <div className="flex items-center gap-1.5">
+                  {selectedOrgUnit && (
+                    <button
+                      type="button"
+                      onClick={() => startNewOrgUnit(selectedOrgUnit)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      + زیرواحد برای «{selectedOrgUnit.name}»
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => startNewOrgUnit(selectedOrgUnit)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    onClick={() => startNewOrgUnit(null)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-medium cursor-pointer"
                   >
-                    + زیرواحد برای «{selectedOrgUnit.name}»
+                    + واحد ریشه جدید
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => startNewOrgUnit(null)}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-medium cursor-pointer"
-                >
-                  + واحد ریشه جدید
-                </button>
-              </div>
+                </div>
+              )}
             </div>
 
             <TreeBrowser
@@ -991,27 +1123,28 @@ export function PersonnelOrgBody({
             )}
           </div>
 
-          <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40 h-fit">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
-              <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                {editOrgId ? `ویرایش واحد: ${orgName}` : 'ایجاد واحد سازمانی جدید'}
-              </h4>
-              {editOrgId && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api.deleteOrgUnit(editOrgId);
-                    await refreshAll();
-                    startNewOrgUnit(null);
-                    onDataMutated();
-                    onNotifySaved('واحد سازمانی حذف شد.');
-                  }}
-                  className="text-red-700 dark:text-red-400 hover:underline cursor-pointer"
-                >
-                  حذف واحد
-                </button>
-              )}
-            </div>
+          {(editOrgId ? canEdit : canCreate) && (
+            <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40 h-fit">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+                <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                  {editOrgId ? `ویرایش واحد: ${orgName}` : 'ایجاد واحد سازمانی جدید'}
+                </h4>
+                {editOrgId && canDelete && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.deleteOrgUnit(editOrgId);
+                      await refreshAll();
+                      startNewOrgUnit(null);
+                      onDataMutated();
+                      onNotifySaved('واحد سازمانی حذف شد.');
+                    }}
+                    className="text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+                  >
+                    حذف واحد
+                  </button>
+                )}
+              </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <label className="block space-y-1">
@@ -1092,15 +1225,16 @@ export function PersonnelOrgBody({
               />
             </label>
           </div>
+          )}
         </div>
       )}
 
       {/* TAB 2: Pending User Registration Approvals (Rank 1-2 & Admin) */}
       {tab === 'approvals' && (
         <div className="space-y-3">
-          {!canApproveUsers && (
+          {!isApprover && (
             <div className="rounded-lg border border-amber-300 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 p-3 text-amber-800 dark:text-amber-200">
-              تایید کاربران جدید فقط برای مدیر کل سیستم یا مسئولین سلسله‌مراتب رده ۱ و ۲ مجاز است.
+              تایید کاربران جدید فقط برای مدیر کل سیستم یا مسئولین سلسله‌مراتب دارای مجوز تایید مجاز است.
             </div>
           )}
           {pendingApprovals.length === 0 ? (
@@ -1253,6 +1387,41 @@ export function PersonnelOrgBody({
                     </div>
                   </div>
 
+                  {permissionGroups.length > 0 && (
+                    <label className="block space-y-1">
+                      <span>گروه دسترسی گروهی (الگو)</span>
+                      <select
+                        value={d.permission_group_id}
+                        onChange={(e) => {
+                          const gid = e.target.value;
+                          const g = permissionGroups.find((x) => String(x.id) === gid);
+                          if (g) {
+                            updateDraft({
+                              permission_group_id: gid,
+                              modules: g.permissions?.modules ?? d.modules,
+                              can_edit: g.permissions?.can_edit ?? d.can_edit,
+                              can_delete: g.permissions?.can_delete ?? d.can_delete,
+                              is_admin: Boolean(g.permissions?.is_admin),
+                              scoped_org_unit_ids: g.scoped_org_unit_ids ?? d.scoped_org_unit_ids,
+                              scoped_asset_ids: g.scoped_asset_ids ?? d.scoped_asset_ids,
+                              approval_chain: g.approval_chain ?? d.approval_chain,
+                            });
+                          } else {
+                            updateDraft({ permission_group_id: gid });
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      >
+                        <option value="">بدون گروه (دستی)</option>
+                        {permissionGroups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
                   <div className="space-y-1.5">
                     <div className="font-medium text-slate-700 dark:text-slate-200">ماژول‌ها و مجوزهای تاییدشده:</div>
                     <div className="flex flex-wrap gap-3">
@@ -1294,7 +1463,7 @@ export function PersonnelOrgBody({
                     </div>
                   </div>
 
-                  {canApproveUsers && (
+                  {isApprover && (
                     <div className="flex items-center gap-2 pt-1">
                       <button
                         type="button"
@@ -1322,12 +1491,13 @@ export function PersonnelOrgBody({
       {/* TAB 3: Personnel + Login Credentials (username = personnel_code) + RBAC Permissions */}
       {tab === 'personnel' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {(editPersonId ? canEdit : canCreate) && (
           <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
             <div className="flex items-center justify-between">
               <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
                 {editPersonId ? 'ویرایش مشخصات و دسترسی فرد' : 'ثبت پرسنل جدید'}
               </h4>
-              {editPersonId && (
+              {editPersonId && canCreate && (
                 <button
                   type="button"
                   onClick={resetPersonDraft}
@@ -1421,13 +1591,15 @@ export function PersonnelOrgBody({
               <div className="block space-y-1">
                 <div className="flex items-center justify-between gap-1">
                   <span>سمت / شغل سازمانی</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowQuickRole((v) => !v)}
-                    className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                  >
-                    {showQuickRole ? 'بستن' : '+ سمت جدید'}
-                  </button>
+                  {canCreate && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickRole((v) => !v)}
+                      className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      {showQuickRole ? 'بستن' : '+ سمت جدید'}
+                    </button>
+                  )}
                 </div>
                 <select
                   value={roleId}
@@ -1540,11 +1712,84 @@ export function PersonnelOrgBody({
               </label>
             </div>
 
-            {/* Scoped Asset Subtree Access & Operator Parts Restriction */}
-            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+            {/* Scoped Asset + Org Unit Access & Permission Group & Approval Chain */}
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-2.5">
+              {permissionGroups.length > 0 && (
+                <label className="block space-y-1">
+                  <span className="font-medium text-slate-700 dark:text-slate-200">
+                    قالب گروه دسترسی (اختیاری — اعمال خودکار الگو):
+                  </span>
+                  <select
+                    value={personPermGroupId}
+                    onChange={(e) => {
+                      const gid = e.target.value;
+                      setPersonPermGroupId(gid);
+                      const g = permissionGroups.find((x) => String(x.id) === gid);
+                      if (g) {
+                        setPerms({
+                          modules: g.permissions?.modules ?? perms.modules,
+                          can_edit: g.permissions?.can_edit ?? perms.can_edit,
+                          can_delete: g.permissions?.can_delete ?? perms.can_delete,
+                          is_admin: Boolean(g.permissions?.is_admin),
+                        });
+                        if (g.scoped_org_unit_ids?.length) setScopedOrgUnitIds(g.scoped_org_unit_ids);
+                        if (g.scoped_asset_ids?.length) setScopedAssetIds(g.scoped_asset_ids);
+                        if (g.approval_chain?.length) setPersonApprovalChain(g.approval_chain);
+                      }
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  >
+                    <option value="">تنظیم دستی دسترسی‌های این فرد</option>
+                    {permissionGroups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-700 dark:text-slate-200">
+                    واحدهای سازمانی مجاز زیرمجموعه ({scopedOrgUnitIds.length} مورد):
+                  </span>
+                  {scopedOrgUnitIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setScopedOrgUnitIds([])}
+                      className="text-[11px] text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      پاک کردن انتخاب
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-20 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1">
+                  {orgUnitsFlat.map((u) => {
+                    const checked = scopedOrgUnitIds.includes(u.id);
+                    return (
+                      <label key={u.id} className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setScopedOrgUnitIds((prev) =>
+                              checked ? prev.filter((id) => id !== u.id) : [...prev, u.id],
+                            )
+                          }
+                        />
+                        <span className="truncate">
+                          {u.name} ({u.division})
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
                 <span className="font-medium text-slate-700 dark:text-slate-200">
-                  محدوده بخش‌ها/تجهیزات مجاز (خالی = کل کارخانه):
+                  محدوده بخش‌ها/تجهیزات مجاز (خالی = زیرمجموعه تعریف‌شده / کل):
                 </span>
                 {scopedAssetIds.length > 0 && (
                   <button
@@ -1585,6 +1830,115 @@ export function PersonnelOrgBody({
                 />
                 <span>عدم نمایش جزئیات قطعات و انبار (سطح اپراتور تولید)</span>
               </label>
+
+              {/* Multi-Stage Personal Approval Chain */}
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-slate-700 dark:text-slate-200">
+                    زنجیره تایید چندمرحله‌ای اختصاصی ({personApprovalChain.length} مرحله):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPersonApprovalChain((prev) => [
+                        ...prev,
+                        {
+                          order: prev.length + 1,
+                          stage_title: `مرحله ${prev.length + 1}`,
+                          approver_mode: 'direct_supervisor',
+                        },
+                      ])
+                    }
+                    className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    + افزودن مرحله تایید
+                  </button>
+                </div>
+                {personApprovalChain.map((step, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-1 items-center text-[11px]">
+                    <input
+                      type="text"
+                      value={step.stage_title}
+                      onChange={(e) =>
+                        setPersonApprovalChain((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, stage_title: e.target.value } : x)),
+                        )
+                      }
+                      placeholder="عنوان مرحله"
+                      className="col-span-4 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                    <select
+                      value={step.approver_mode}
+                      onChange={(e) =>
+                        setPersonApprovalChain((prev) =>
+                          prev.map((x, i) =>
+                            i === idx
+                              ? { ...x, approver_mode: e.target.value as ApprovalChainStep['approver_mode'] }
+                              : x,
+                          ),
+                        )
+                      }
+                      className="col-span-4 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      {APPROVER_MODE_LABELS.map((m) => (
+                        <option key={m.key} value={m.key}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="col-span-3">
+                      {step.approver_mode === 'role' ? (
+                        <select
+                          value={step.role_id ? String(step.role_id) : ''}
+                          onChange={(e) =>
+                            setPersonApprovalChain((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, role_id: e.target.value ? Number(e.target.value) : null } : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-1 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        >
+                          <option value="">سمت...</option>
+                          {availableRoles.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.title}
+                            </option>
+                          ))}
+                        </select>
+                      ) : step.approver_mode === 'person' ? (
+                        <select
+                          value={step.approver_id ? String(step.approver_id) : ''}
+                          onChange={(e) =>
+                            setPersonApprovalChain((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, approver_id: e.target.value ? Number(e.target.value) : null } : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-1 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        >
+                          <option value="">فرد...</option>
+                          {personnel.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.full_name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="text-slate-400">خودکار</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPersonApprovalChain((prev) => prev.filter((_, i) => i !== idx))}
+                      className="col-span-1 text-red-700 cursor-pointer text-center"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
 
             <label className="block space-y-1">
@@ -1805,8 +2159,9 @@ export function PersonnelOrgBody({
               )}
             </div>
           </div>
+          )}
 
-          <div className="lg:col-span-7 space-y-2.5">
+          <div className={`${(editPersonId ? canEdit : canCreate) ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-2.5`}>
             {recoveryBanner && (
               <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3 flex flex-wrap items-center justify-between gap-2">
                 <div className="space-y-0.5">
@@ -1893,7 +2248,7 @@ export function PersonnelOrgBody({
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-center whitespace-nowrap space-x-2 space-x-reverse">
-                        {(!p.is_developer || currentUserIsDeveloper) && (
+                        {canEdit && (!p.is_developer || currentUserIsDeveloper) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1906,8 +2261,11 @@ export function PersonnelOrgBody({
                               setShiftCodeId(p.shift_code_id ? String(p.shift_code_id) : '');
                               setPersonOrgUnitId(p.org_unit_id ? String(p.org_unit_id) : '');
                               setSupervisorId(p.supervisor_id ? String(p.supervisor_id) : '');
+                              setPersonPermGroupId(p.permission_group_id ? String(p.permission_group_id) : '');
                               setDisciplineScope(p.discipline_scope || 'همه');
+                              setScopedOrgUnitIds(p.scoped_org_unit_ids ?? []);
                               setScopedAssetIds(p.scoped_asset_ids ?? []);
+                              setPersonApprovalChain(p.approval_chain ?? []);
                               setHidePartsDetail(Boolean(p.hide_parts_detail));
                               setPersonDuties(p.responsibilities);
                               setPhone(p.phone);
@@ -1943,7 +2301,7 @@ export function PersonnelOrgBody({
                             {issuingRecoveryId === p.id ? 'صدور...' : 'کد بازیابی رمز'}
                           </button>
                         )}
-                        {!p.is_developer && (
+                        {canDelete && !p.is_developer && (
                           <button
                             type="button"
                             onClick={async () => {
@@ -1970,12 +2328,13 @@ export function PersonnelOrgBody({
       {/* TAB 4: Dynamic Hierarchy Roles & Job Titles */}
       {tab === 'roles' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {(editRoleId ? canEdit : canCreate) && (
           <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
             <div className="flex items-center justify-between">
               <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
                 {editRoleId ? 'ویرایش سمت / شغل سازمانی' : 'افزودن سمت و شغل جدید'}
               </h4>
-              {editRoleId && (
+              {editRoleId && canCreate && (
                 <button
                   type="button"
                   onClick={resetRoleDraft}
@@ -2061,8 +2420,9 @@ export function PersonnelOrgBody({
               {editRoleId ? 'به‌روزرسانی سمت / شغل' : '+ افزودن به لیست سمت‌ها و مشاغل'}
             </button>
           </div>
+          )}
 
-          <div className="lg:col-span-7 space-y-2">
+          <div className={`${(editRoleId ? canEdit : canCreate) ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-2`}>
             {roles.map((r) => (
               <div
                 key={r.id}
@@ -2081,30 +2441,34 @@ export function PersonnelOrgBody({
                   <div className="text-slate-500 dark:text-slate-400 mt-0.5">{r.default_duties || '—'}</div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditRoleId(r.id);
-                      setRoleTitle(r.title);
-                      setRoleRank(r.hierarchy_rank);
-                      setParentRoleId(r.parent_role_id ? String(r.parent_role_id) : '');
-                      setRoleDuties(r.default_duties);
-                    }}
-                    className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                  >
-                    ویرایش
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.deleteRole(r.id);
-                      await refreshAll();
-                      onNotifySaved(`سمت «${r.title}» حذف شد.`);
-                    }}
-                    className="text-red-700 dark:text-red-400 hover:underline cursor-pointer"
-                  >
-                    حذف
-                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditRoleId(r.id);
+                        setRoleTitle(r.title);
+                        setRoleRank(r.hierarchy_rank);
+                        setParentRoleId(r.parent_role_id ? String(r.parent_role_id) : '');
+                        setRoleDuties(r.default_duties);
+                      }}
+                      className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      ویرایش
+                    </button>
+                  )}
+                  {canDelete && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteRole(r.id);
+                        await refreshAll();
+                        onNotifySaved(`سمت «${r.title}» حذف شد.`);
+                      }}
+                      className="text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+                    >
+                      حذف
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -2116,11 +2480,12 @@ export function PersonnelOrgBody({
       {tab === 'shifts' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Left: Shift System Builder (Register ONCE) */}
+            {/* Left: Shift System Builder (Build from Scratch) */}
+            {(canCreate || canEdit) && (
             <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
                 <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                  تعریف یک‌باره سیستم شیفت، کدهای شیفت و جدول توالی چرخه
+                  تعریف سیستم شیفت، کدهای شیفت و جدول توالی چرخه (ساخت از صفر)
                 </h4>
                 <div className="flex items-center gap-1.5">
                   <button
@@ -2150,30 +2515,59 @@ export function PersonnelOrgBody({
               {/* Saved Shift Types Selector */}
               <div className="flex flex-wrap items-center gap-1.5">
                 {shiftTypes.map((st) => (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => loadShiftTypeIntoEditor(st)}
-                    className={`px-2.5 py-1 rounded-md border text-[11px] cursor-pointer ${
-                      editShiftTypeId === st.id
-                        ? 'border-blue-600 bg-blue-700 text-white'
-                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'
-                    }`}
-                  >
-                    {st.name}
-                  </button>
+                  <div key={st.id} className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => loadShiftTypeIntoEditor(st)}
+                      className={`px-2.5 py-1 rounded-md border text-[11px] cursor-pointer ${
+                        editShiftTypeId === st.id
+                          ? 'border-blue-600 bg-blue-700 text-white'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'
+                      }`}
+                    >
+                      {st.name}
+                    </button>
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteShiftType(st.id);
+                          setEditShiftTypeId(null);
+                          setStName('');
+                          setStSlots([]);
+                          setStCodes([]);
+                          setStRotationMap({});
+                          await refreshAll();
+                          onNotifySaved(`سیستم شیفت «${st.name}» حذف شد.`);
+                        }}
+                        title="حذف سیستم شیفت"
+                        className="px-1.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 text-[11px] cursor-pointer"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </div>
                 ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditShiftTypeId(null);
-                    setStName('سیستم شیفت سفارشی جدید');
-                    applyPresetShiftCount(4, 8);
-                  }}
-                  className="px-2.5 py-1 rounded-md border border-dashed border-blue-500 text-blue-700 dark:text-blue-400 text-[11px] cursor-pointer"
-                >
-                  + سیستم شیفت جدید
-                </button>
+                {canCreate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditShiftTypeId(null);
+                      setStName('');
+                      setStShiftCount(3);
+                      setStHoursPerShift(8);
+                      setStCycleDays(3);
+                      setStCycleStart(getCurrentTehranDateIso());
+                      setStNotes('');
+                      setStSlots([]);
+                      setStCodes([]);
+                      setStRotationMap({});
+                    }}
+                    className="px-2.5 py-1 rounded-md border border-dashed border-blue-500 text-blue-700 dark:text-blue-400 text-[11px] cursor-pointer"
+                  >
+                    + ایجاد سیستم شیفت جدید از صفر
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -2371,29 +2765,42 @@ export function PersonnelOrgBody({
                 </div>
               </div>
             </div>
+            )}
 
             {/* Right: Shift Forecast & On-Duty Calculator */}
-            <div className="lg:col-span-6 space-y-3">
+            <div className={`${canCreate || canEdit ? 'lg:col-span-6' : 'lg:col-span-12'} space-y-3`}>
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
                   <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
                     محاسبه خودکار مسئولین و پرسنل شیفت‌های آینده
                   </h4>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const next = await api.calculateShiftRoster({
-                        date: rosterDate,
-                        time: rosterTime,
-                        days: rosterDays,
-                        org_unit_id: rosterOrgUnitId || undefined,
-                      });
-                      setRoster(next);
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
-                  >
-                    محاسبه برنامه شیفت
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRosterDate(getCurrentTehranDateIso());
+                        setRosterTime(getCurrentTehranTimeHm());
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-medium cursor-pointer"
+                    >
+                      هم‌اکنون
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const next = await api.calculateShiftRoster({
+                          date: rosterDate,
+                          time: rosterTime,
+                          days: rosterDays,
+                          org_unit_id: rosterOrgUnitId || undefined,
+                        });
+                        setRoster(next);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
+                    >
+                      محاسبه برنامه شیفت
+                    </button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -2569,626 +2976,515 @@ export function PersonnelOrgBody({
         </div>
       )}
 
-      {/* TAB 5B: Leave / Shift Swap with Scoped Candidates & Auto Replacement Resolution */}
-      {tab === 'leave_swaps' && (
+      {/* TAB: Permission Groups («ایجاد دسترسی‌های گروهی») + Matrix + Scope + Approval Chain + Bulk Apply */}
+      {tab === 'permission_groups' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40 h-fit">
-            <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-              ثبت مرخصی یا جایگزینی شیفت (اعمال خودکار در روستر و EM)
-            </h4>
-            <p className="text-slate-500 dark:text-slate-400">
-              در بازه زمانی مرخصی یا جابه‌جایی تاییدشده، محاسبه‌گر شیفت و تگ خودکار خرابی‌های اضطراری به‌صورت خودکار فرد
-              جایگزین هم‌واحد و هم‌رده را فراخوانی می‌کند.
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block space-y-1">
-                <span>پرسنل متقاضی *</span>
-                <select
-                  value={isApprover ? lsPersonId : currentUser?.id || lsPersonId}
-                  disabled={!isApprover}
-                  onChange={(e) => {
-                    setLsPersonId(Number(e.target.value));
-                    setLsReplId('');
-                  }}
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-70"
-                >
-                  {personnel
-                    .filter((p) => (isApprover ? true : p.id === (currentUser?.id || lsPersonId)))
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.full_name} ({p.personnel_code})
+          {(editGroupId ? canEdit : canCreate) && (
+            <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+                <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                  {editGroupId ? `ویرایش گروه دسترسی: ${grpName}` : 'ایجاد گروه دسترسی و زنجیره تایید جدید'}
+                </h4>
+                {editGroupId && canCreate && (
+                  <button
+                    type="button"
+                    onClick={resetGroupDraft}
+                    className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    + گروه جدید
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span>نام گروه دسترسی *</span>
+                  <input
+                    type="text"
+                    value={grpName}
+                    onChange={(e) => setGrpName(e.target.value)}
+                    placeholder="مثلاً: سرپرستان مکانیک، اپراتورهای سالن A، انبارداران..."
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span>محدوده رویت زیرمجموعه‌ها</span>
+                  <select
+                    value={grpScopeMode}
+                    onChange={(e) => setGrpScopeMode(e.target.value as typeof grpScopeMode)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  >
+                    <option value="subordinate">فقط زیرمجموعه‌ها (پرسنل، واحدها و تجهیزات زیرمجموعه)</option>
+                    <option value="unit">هم‌واحد و زیرشاخه‌های مجاز</option>
+                    <option value="all">دسترسی کامل سازمانی (مدیران ارشد)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span>سمت هدف پیش‌فرض (اختیاری)</span>
+                  <select
+                    value={grpTargetRoleId}
+                    onChange={(e) => setGrpTargetRoleId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  >
+                    <option value="">همه سمت‌ها</option>
+                    {availableRoles.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        رده {r.hierarchy_rank} — {r.title}
                       </option>
                     ))}
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span>فرد جایگزین هم‌واحد</span>
-                <select
-                  value={lsReplId}
-                  onChange={(e) => setLsReplId(e.target.value ? Number(e.target.value) : '')}
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                >
-                  <option value="">بدون جایگزین (فقط ثبت غیبت/مرخصی)</option>
-                  {lsCandidates.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.full_name} ({c.role_title || '—'}
-                      {c.org_unit_name ? ` · ${c.org_unit_name}` : ''})
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block space-y-1">
-                <span>نوع درخواست</span>
-                <select
-                  value={lsType}
-                  onChange={(e) => setLsType(e.target.value as 'leave' | 'swap')}
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                >
-                  <option value="leave">مرخصی با جایگزین</option>
-                  <option value="swap">جابه‌جایی شیفت (Swap)</option>
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span>وضعیت</span>
-                <select
-                  value={isApprover ? lsStatus : 'pending'}
-                  disabled={!isApprover}
-                  onChange={(e) => setLsStatus(e.target.value as 'pending' | 'approved' | 'rejected')}
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-70"
-                >
-                  {isApprover && <option value="approved">تاییدشده</option>}
-                  <option value="pending">در انتظار تایید</option>
-                  {isApprover && <option value="rejected">ردشده</option>}
-                </select>
-              </label>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="block space-y-1">
-                <span>از تاریخ</span>
-                <JalaliDatePicker value={lsStartDate} onChange={setLsStartDate} prefs={prefs} />
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span>توضیحات گروه</span>
+                  <input
+                    type="text"
+                    value={grpDesc}
+                    onChange={(e) => setGrpDesc(e.target.value)}
+                    placeholder="کاربرد یا محدوده این قالب دسترسی..."
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  />
+                </label>
               </div>
-              <div className="block space-y-1">
-                <span>تا تاریخ</span>
-                <JalaliDatePicker value={lsEndDate} onChange={setLsEndDate} prefs={prefs} />
-              </div>
-              <label className="block space-y-1">
-                <span>از ساعت</span>
-                <input
-                  type="time"
-                  value={lsStartTime}
-                  onChange={(e) => setLsStartTime(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span>تا ساعت</span>
-                <input
-                  type="time"
-                  value={lsEndTime}
-                  onChange={(e) => setLsEndTime(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                />
-              </label>
-            </div>
-            <label className="block space-y-1">
-              <span>توضیحات / علت</span>
-              <input
-                type="text"
-                value={lsReason}
-                onChange={(e) => setLsReason(e.target.value)}
-                placeholder="مثلاً: مرخصی استحقاقی و جایگزینی شیفت روز"
-                className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-              />
-            </label>
-            <button
-              type="button"
-              onClick={async () => {
-                const targetPerson = isApprover ? lsPersonId : currentUser?.id || lsPersonId;
-                if (!targetPerson) {
-                  onNotifyError('پرسنل را انتخاب کنید.');
-                  return;
-                }
-                try {
-                  await api.saveLeaveSwap({
-                    personnel_id: targetPerson,
-                    replacement_personnel_id: lsReplId === '' ? null : lsReplId,
-                    request_type: lsType,
-                    start_date: lsStartDate,
-                    end_date: lsEndDate,
-                    start_time: lsStartTime,
-                    end_time: lsEndTime,
-                    status: isApprover ? lsStatus : 'pending',
-                    reason: lsReason.trim(),
-                  });
-                  setLsReason('');
-                  await refreshAll();
-                  onNotifySaved('درخواست مرخصی/جایگزینی ثبت و در چرخه شیفت لحاظ شد.');
-                } catch (err) {
-                  onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت درخواست مرخصی/جایگزینی');
-                }
-              }}
-              className="w-full py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
-            >
-              ثبت مرخصی / جایگزینی شیفت
-            </button>
-          </div>
 
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                  <th className="py-2.5 px-3 text-right">متقاضی / نوع</th>
-                  <th className="py-2.5 px-3 text-right">جایگزین</th>
-                  <th className="py-2.5 px-3 text-right">بازه تاریخ و ساعت</th>
-                  <th className="py-2.5 px-3 text-center">وضعیت / عملیات</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {leaveSwaps.map((ls) => (
-                  <tr key={ls.id}>
-                    <td className="py-2.5 px-3">
-                      <div className="font-semibold text-slate-900 dark:text-slate-100">
-                        {ls.person_name} <span className="font-mono-tabular text-slate-400">({ls.personnel_code})</span>
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        {ls.request_type === 'swap' ? 'جابه‌جایی شیفت' : 'مرخصی'} {ls.reason ? `· ${ls.reason}` : ''}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      {ls.replacement_name ? (
-                        <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                          {ls.replacement_name} ({ls.replacement_code})
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">بدون جایگزین</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono-tabular text-[11px]">
-                      {formatDate(ls.start_date, prefs)} تا {formatDate(ls.end_date, prefs)} ({ls.start_time}-{ls.end_time})
-                      {typeof ls.total_hours === 'number' && ls.total_hours > 0
-                        ? ` · ${formatDigits(ls.total_hours, prefs.digits)} ساعت`
-                        : ''}
-                    </td>
-                    <td className="py-2.5 px-3 text-center space-x-2 space-x-reverse whitespace-nowrap">
-                      <span
-                        className={
-                          ls.status === 'approved'
-                            ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
-                            : ls.status === 'rejected'
-                              ? 'text-red-700 dark:text-red-400'
-                              : 'text-amber-700 dark:text-amber-400'
-                        }
-                      >
-                        {ls.status === 'approved' ? 'تاییدشده' : ls.status === 'rejected' ? 'ردشده' : 'در انتظار'}
-                      </span>
-                      {isApprover && ls.status !== 'approved' && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.updateLeaveSwapStatus(ls.id, 'approved');
-                            await refreshAll();
-                            onNotifySaved('درخواست مرخصی/جایگزینی تایید شد.');
-                          }}
-                          className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                        >
-                          تایید
-                        </button>
-                      )}
-                      {isApprover && ls.status !== 'rejected' && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.updateLeaveSwapStatus(ls.id, 'rejected');
-                            await refreshAll();
-                            onNotifySaved('درخواست مرخصی/جایگزینی رد شد.');
-                          }}
-                          className="text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
-                        >
-                          رد
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api.deleteLeaveSwap(ls.id);
-                          await refreshAll();
-                          onNotifySaved('رکورد مرخصی/جایگزینی حذف شد.');
-                        }}
-                        className="text-red-700 hover:underline cursor-pointer"
-                      >
-                        حذف
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {leaveSwaps.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="py-8 text-center text-slate-500">
-                      موردی ثبت نشده است.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 5C: Overtime Management & Monthly HR Work/Leave/Overtime Report */}
-      {tab === 'overtime_hr' && (
-        <div className="space-y-4">
-          {/* Top Controls & Monthly Export Bar */}
-          <div className="no-print flex flex-wrap items-end justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
-            <div className="flex flex-wrap items-end gap-2">
-              <label className="block space-y-1">
-                <span>سال شمسی</span>
-                <input
-                  type="number"
-                  min={1395}
-                  max={1420}
-                  value={hrYear}
-                  onChange={(e) => setHrYear(Number(e.target.value) || curJYear)}
-                  className="w-24 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-tabular"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span>ماه شمسی</span>
-                <select
-                  value={hrMonth}
-                  onChange={(e) => setHrMonth(Number(e.target.value))}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  {JALALI_MONTHS_FA.map((mName, idx) => (
-                    <option key={mName} value={idx + 1}>
-                      {mName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span>فیلتر پرسنل</span>
-                <select
-                  value={hrFilterPersonId}
-                  onChange={(e) => setHrFilterPersonId(e.target.value ? Number(e.target.value) : '')}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                >
-                  <option value="">همه پرسنل سازمان</option>
-                  {personnel.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.full_name} ({p.personnel_code})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                onClick={() => void reloadOvertimeHr(hrYear, hrMonth, hrFilterPersonId)}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                {hrLoading ? 'بروزرسانی...' : 'بروزرسانی گزارش'}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={hrExporting}
-                onClick={async () => {
-                  setHrExporting(true);
-                  try {
-                    await api.exportPersonalEventsReport({
-                      format: 'xlsx',
-                      year: hrYear,
-                      month: hrMonth,
-                      personnel_id: hrFilterPersonId === '' ? undefined : hrFilterPersonId,
-                    });
-                    onNotifySaved('فایل اکسل چندشیتی گزارش ماهانه دانلود شد.');
-                  } catch (err) {
-                    onNotifyError(err instanceof Error ? err.message : 'خطا در دانلود اکسل');
-                  } finally {
-                    setHrExporting(false);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-medium cursor-pointer disabled:opacity-50"
-              >
-                خروجی اکسل چندشیتی (.xlsx)
-              </button>
-              <button
-                type="button"
-                disabled={hrExporting}
-                onClick={async () => {
-                  setHrExporting(true);
-                  try {
-                    await api.exportPersonalEventsReport({
-                      format: 'csv',
-                      year: hrYear,
-                      month: hrMonth,
-                      personnel_id: hrFilterPersonId === '' ? undefined : hrFilterPersonId,
-                    });
-                    onNotifySaved('فایل CSV گزارش ماهانه دانلود شد.');
-                  } catch (err) {
-                    onNotifyError(err instanceof Error ? err.message : 'خطا در دانلود CSV');
-                  } finally {
-                    setHrExporting(false);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium cursor-pointer disabled:opacity-50"
-              >
-                خروجی CSV
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-medium cursor-pointer"
-              >
-                چاپ / خروجی PDF
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Quick Overtime Registration Form */}
-            <div className="no-print lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 bg-slate-50/50 dark:bg-slate-950/40 h-fit">
-              <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                ثبت اضافه‌کار پرسنل
-              </h4>
-              <label className="block space-y-1">
-                <span>پرسنل *</span>
-                <select
-                  value={hrOtPersonId}
-                  onChange={(e) => setHrOtPersonId(Number(e.target.value))}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                >
-                  {personnel.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.full_name} ({p.personnel_code})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="block space-y-1">
-                  <span>تاریخ کارکرد *</span>
-                  <JalaliDatePicker value={hrOtDate} onChange={setHrOtDate} prefs={prefs} />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 space-y-1">
+                  <div className="font-medium text-slate-700 dark:text-slate-200">
+                    واحدهای سازمانی مجاز ({grpScopedOrgUnitIds.length}):
+                  </div>
+                  <div className="max-h-24 overflow-y-auto space-y-0.5">
+                    {orgUnitsFlat.map((u) => {
+                      const checked = grpScopedOrgUnitIds.includes(u.id);
+                      return (
+                        <label key={u.id} className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setGrpScopedOrgUnitIds((prev) =>
+                                checked ? prev.filter((id) => id !== u.id) : [...prev, u.id],
+                              )
+                            }
+                          />
+                          <span className="truncate">{u.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
-                <label className="block space-y-1">
-                  <span>ساعت اضافه‌کار</span>
-                  <input
-                    type="number"
-                    min={0.5}
-                    max={24}
-                    step={0.5}
-                    value={hrOtHours}
-                    onChange={(e) => setHrOtHours(Math.max(0.5, Number(e.target.value) || 0.5))}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                  />
-                </label>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 space-y-1">
+                  <div className="font-medium text-slate-700 dark:text-slate-200">
+                    تجهیزات / بخش‌های مجاز ({grpScopedAssetIds.length}):
+                  </div>
+                  <div className="max-h-24 overflow-y-auto space-y-0.5">
+                    {equipmentNodesForScope.map((a) => {
+                      const checked = grpScopedAssetIds.includes(a.id);
+                      return (
+                        <label key={a.id} className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setGrpScopedAssetIds((prev) =>
+                                checked ? prev.filter((id) => id !== a.id) : [...prev, a.id],
+                              )
+                            }
+                          />
+                          <span className="truncate">
+                            {a.name} ({a.level_label})
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="block space-y-1">
-                  <span>از ساعت</span>
-                  <input
-                    type="time"
-                    value={hrOtStartTime}
-                    onChange={(e) => setHrOtStartTime(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span>تا ساعت</span>
-                  <input
-                    type="time"
-                    value={hrOtEndTime}
-                    onChange={(e) => setHrOtEndTime(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                  />
-                </label>
-              </div>
-              <label className="block space-y-1">
-                <span>نوع اضافه‌کار</span>
-                <select
-                  value={hrOtType}
-                  onChange={(e) => setHrOtType(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                >
-                  {OVERTIME_TYPES_FA.map((ot) => (
-                    <option key={ot.key} value={ot.key}>
-                      {ot.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="block space-y-1">
-                <span>شرح کار انجام‌شده</span>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer font-semibold text-blue-700 dark:text-blue-400">
                 <input
-                  type="text"
-                  value={hrOtDesc}
-                  onChange={(e) => setHrOtDesc(e.target.value)}
-                  placeholder="توضیحات اضافه‌کار..."
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                  type="checkbox"
+                  checked={grpIsAdmin}
+                  onChange={(e) => setGrpIsAdmin(e.target.checked)}
                 />
+                <span>دسترسی مدیر کل برای اعضای این گروه</span>
               </label>
+
+              {!grpIsAdmin && (
+                <div className="overflow-x-auto max-h-60 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <table className="w-full text-[11px]">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                        <th className="py-1.5 px-2 text-right">ماژول / فرم</th>
+                        {permissionActions.map((act) => (
+                          <th key={act} className="py-1.5 px-1 text-center">
+                            {ACTION_LABELS_FA[act] ?? act}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {permissionModules
+                        .filter((m) => m.key !== 'developer')
+                        .map((mod) => {
+                          const row = grpActions[mod.key] ?? {
+                            view: false,
+                            create: false,
+                            edit: false,
+                            delete: false,
+                            export: false,
+                            import: false,
+                            approve: false,
+                          };
+                          return (
+                            <tr key={mod.key}>
+                              <td className="py-1 px-2 font-medium truncate max-w-[150px]">{mod.label}</td>
+                              {permissionActions.map((act) => (
+                                <td key={act} className="py-1 px-1 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(row[act])}
+                                    onChange={() =>
+                                      setGrpActions((prev) => ({
+                                        ...prev,
+                                        [mod.key]: {
+                                          ...row,
+                                          [act]: !row[act],
+                                          ...(act !== 'view' && !row[act] ? { view: true } : {}),
+                                        },
+                                      }))
+                                    }
+                                  />
+                                </td>
+                              ))}
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Group Approval Chain Builder */}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                    زنجیره تایید پیش‌فرض گروه ({grpApprovalChain.length} مرحله)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGrpApprovalChain((prev) => [
+                        ...prev,
+                        { order: prev.length + 1, stage_title: `مرحله ${prev.length + 1}`, approver_mode: 'direct_supervisor' },
+                      ])
+                    }
+                    className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    + افزودن مرحله تایید
+                  </button>
+                </div>
+                {grpApprovalChain.map((step, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-1 items-center text-[11px]">
+                    <input
+                      type="text"
+                      value={step.stage_title}
+                      onChange={(e) =>
+                        setGrpApprovalChain((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, stage_title: e.target.value } : x)),
+                        )
+                      }
+                      className="col-span-4 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    />
+                    <select
+                      value={step.approver_mode}
+                      onChange={(e) =>
+                        setGrpApprovalChain((prev) =>
+                          prev.map((x, i) =>
+                            i === idx ? { ...x, approver_mode: e.target.value as ApprovalChainStep['approver_mode'] } : x,
+                          ),
+                        )
+                      }
+                      className="col-span-4 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                    >
+                      {APPROVER_MODE_LABELS.map((m) => (
+                        <option key={m.key} value={m.key}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="col-span-3">
+                      {step.approver_mode === 'role' ? (
+                        <select
+                          value={step.role_id ? String(step.role_id) : ''}
+                          onChange={(e) =>
+                            setGrpApprovalChain((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, role_id: e.target.value ? Number(e.target.value) : null } : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-1 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        >
+                          <option value="">سمت...</option>
+                          {availableRoles.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.title}
+                            </option>
+                          ))}
+                        </select>
+                      ) : step.approver_mode === 'person' ? (
+                        <select
+                          value={step.approver_id ? String(step.approver_id) : ''}
+                          onChange={(e) =>
+                            setGrpApprovalChain((prev) =>
+                              prev.map((x, i) =>
+                                i === idx ? { ...x, approver_id: e.target.value ? Number(e.target.value) : null } : x,
+                              ),
+                            )
+                          }
+                          className="w-full px-1 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                        >
+                          <option value="">فرد...</option>
+                          {personnel.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.full_name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="text-slate-400">خودکار</span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setGrpApprovalChain((prev) => prev.filter((_, i) => i !== idx))}
+                      className="col-span-1 text-red-700 cursor-pointer text-center"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+
               <button
                 type="button"
                 onClick={async () => {
+                  if (!grpName.trim()) {
+                    onNotifyError('نام گروه دسترسی را وارد کنید.');
+                    return;
+                  }
                   try {
-                    await api.createOvertime({
-                      personnel_id: hrOtPersonId,
-                      work_date: hrOtDate,
-                      start_time: hrOtStartTime,
-                      end_time: hrOtEndTime,
-                      hours: hrOtHours,
-                      overtime_type: hrOtType,
-                      reason: hrOtDesc.trim(),
-                    });
-                    setHrOtDesc('');
-                    await reloadOvertimeHr(hrYear, hrMonth, hrFilterPersonId);
-                    onNotifySaved('رکورد اضافه‌کار ثبت شد.');
+                    const saved = await api.savePermissionGroup(buildGroupPayload());
+                    await refreshAll();
+                    loadGroupIntoDraft(saved.item);
+                    setApplyTargetGroupId(saved.item.id);
+                    onDataMutated();
+                    onNotifySaved(`گروه دسترسی «${saved.item.name}» ذخیره شد.`);
                   } catch (err) {
-                    onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت اضافه‌کار');
+                    onNotifyError(err instanceof Error ? err.message : 'خطا در ذخیره گروه دسترسی');
                   }
                 }}
                 className="w-full py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
               >
-                ثبت اضافه‌کار
+                {editGroupId ? 'به‌روزرسانی گروه دسترسی' : '+ ذخیره گروه دسترسی'}
               </button>
             </div>
+          )}
 
-            {/* Overtime Approvals & Records List */}
-            <div className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-              <div className="px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 font-semibold text-slate-800 dark:text-slate-100">
-                فهرست درخواست‌ها و تاییدیه‌های اضافه‌کار ({hrOvertimeItems.length})
-              </div>
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                    <th className="py-2 px-3 text-right">پرسنل</th>
-                    <th className="py-2 px-3 text-right">تاریخ و ساعت</th>
-                    <th className="py-2 px-3 text-right">مدت / نوع</th>
-                    <th className="py-2 px-3 text-center">وضعیت / تایید</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {hrOvertimeItems.map((ot) => (
-                    <tr key={ot.id}>
-                      <td className="py-2 px-3">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100">
-                          {ot.person_name || '—'} <span className="font-mono-tabular text-slate-400">({ot.personnel_code || '—'})</span>
-                        </div>
-                        {ot.reason && <div className="text-[11px] text-slate-500">{ot.reason}</div>}
-                      </td>
-                      <td className="py-2 px-3 font-mono-tabular text-[11px]">
-                        {ot.work_date_jalali ? formatDigits(ot.work_date_jalali, prefs.digits) : formatDate(ot.work_date, prefs)}
-                        {' · '}
-                        {ot.start_time}-{ot.end_time}
-                      </td>
-                      <td className="py-2 px-3">
-                        <span className="font-mono-tabular font-semibold">{formatDigits(ot.hours, prefs.digits)} ساعت</span>
-                        <span className="text-[11px] text-slate-500 block">
-                          {OVERTIME_TYPES_FA.find((x) => x.key === ot.overtime_type)?.label || ot.overtime_type}
-                        </span>
-                      </td>
-                      <td className="py-2 px-3 text-center whitespace-nowrap space-x-2 space-x-reverse">
-                        <span
-                          className={
-                            ot.status === 'approved'
-                              ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
-                              : ot.status === 'rejected'
-                                ? 'text-red-700 dark:text-red-400'
-                                : 'text-amber-700 dark:text-amber-400'
-                          }
+          <div className={`${(editGroupId ? canEdit : canCreate) ? 'lg:col-span-6' : 'lg:col-span-12'} space-y-3`}>
+            <div className="space-y-2">
+              {permissionGroups.map((g) => (
+                <div
+                  key={g.id}
+                  className={`rounded-xl border p-3 bg-white dark:bg-slate-900 space-y-1.5 ${
+                    applyTargetGroupId === g.id
+                      ? 'border-blue-500 ring-1 ring-blue-500/30'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-slate-900 dark:text-slate-100">{g.name}</span>
+                      <span className="mr-2 text-[11px] text-blue-700 dark:text-blue-400">
+                        {g.scope_mode === 'all' ? 'کل سازمان' : g.scope_mode === 'unit' ? 'هم‌واحد' : 'زیرمجموعه'}
+                        {g.members_count !== undefined ? ` · ${g.members_count} عضو` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {(canEdit || isApprover) && (
+                        <button
+                          type="button"
+                          onClick={() => setApplyTargetGroupId(g.id)}
+                          className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
                         >
-                          {ot.status === 'approved' ? 'تاییدشده' : ot.status === 'rejected' ? 'ردشده' : 'در انتظار تایید'}
-                        </span>
-                        {isApprover && ot.status !== 'approved' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.updateOvertimeStatus(ot.id, 'approved');
-                              await reloadOvertimeHr(hrYear, hrMonth, hrFilterPersonId);
-                              onNotifySaved('اضافه‌کار تایید شد.');
-                            }}
-                            className="no-print text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                          >
-                            تایید
-                          </button>
-                        )}
-                        {isApprover && ot.status !== 'rejected' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.updateOvertimeStatus(ot.id, 'rejected');
-                              await reloadOvertimeHr(hrYear, hrMonth, hrFilterPersonId);
-                              onNotifySaved('اضافه‌کار رد شد.');
-                            }}
-                            className="no-print text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
-                          >
-                            رد
-                          </button>
-                        )}
+                          انتخاب برای اعمال
+                        </button>
+                      )}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => loadGroupIntoDraft(g)}
+                          className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                        >
+                          ویرایش
+                        </button>
+                      )}
+                      {canDelete && (
                         <button
                           type="button"
                           onClick={async () => {
-                            await api.deleteOvertime(ot.id);
-                            await reloadOvertimeHr(hrYear, hrMonth, hrFilterPersonId);
-                            onNotifySaved('رکورد اضافه‌کار حذف شد.');
+                            await api.deletePermissionGroup(g.id);
+                            if (editGroupId === g.id) resetGroupDraft();
+                            if (applyTargetGroupId === g.id) setApplyTargetGroupId(null);
+                            await refreshAll();
+                            onNotifySaved(`گروه دسترسی «${g.name}» حذف شد.`);
                           }}
-                          className="no-print text-red-700 hover:underline cursor-pointer"
+                          className="text-red-700 dark:text-red-400 hover:underline cursor-pointer"
                         >
                           حذف
                         </button>
-                      </td>
-                    </tr>
-                  ))}
-                  {hrOvertimeItems.length === 0 && (
-                    <tr>
-                      <td colSpan={4} className="py-6 text-center text-slate-500">
-                        مورد اضافه‌کاری در این ماه ثبت نشده است.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                      )}
+                    </div>
+                  </div>
+                  {g.description && <div className="text-slate-500">{g.description}</div>}
+                  <div className="text-[11px] text-slate-500 flex flex-wrap gap-3">
+                    <span>ماژول‌ها: {g.permissions?.is_admin ? 'همه (مدیر کل)' : g.permissions?.modules?.length ?? 0}</span>
+                    <span>واحدهای مجاز: {g.scoped_org_unit_ids?.length ?? 0}</span>
+                    <span>تجهیزات مجاز: {g.scoped_asset_ids?.length ?? 0}</span>
+                    <span>مراحل تایید: {g.approval_chain?.length ?? 0}</span>
+                  </div>
+                </div>
+              ))}
+              {permissionGroups.length === 0 && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-slate-500">
+                  هنوز گروه دسترسی تعریف نشده است. از فرم مقابل اولین قالب دسترسی گروهی را ایجاد کنید.
+                </div>
+              )}
             </div>
-          </div>
 
-          {/* Printable Monthly Summary Table */}
-          {hrSummary && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
-              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                  گزارش خلاصه کارکرد، مرخصی و اضافه‌کار ماه {hrSummary.jalali_month_name} {formatDigits(hrSummary.jalali_year, prefs.digits)}
+            {(canEdit || isApprover) && permissionGroups.length > 0 && (
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-2.5">
+                <div className="font-semibold text-sm text-emerald-900 dark:text-emerald-200">
+                  اعمال یکجای گروه دسترسی روی پرسنل، سمت یا واحد سازمانی
                 </div>
-                <div className="text-[11px] font-mono-tabular text-slate-500">
-                  بازه: {formatDate(hrSummary.period_start_iso, prefs)} تا {formatDate(hrSummary.period_end_iso, prefs)}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <label className="block space-y-1">
+                    <span>گروه انتخاب‌شده</span>
+                    <select
+                      value={applyTargetGroupId ?? ''}
+                      onChange={(e) => setApplyTargetGroupId(e.target.value ? Number(e.target.value) : null)}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      <option value="">انتخاب گروه...</option>
+                      {permissionGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span>اعمال به همه اعضای سمت</span>
+                    <select
+                      value={applyRoleId}
+                      onChange={(e) => setApplyRoleId(e.target.value)}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      <option value="">—</option>
+                      {availableRoles.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span>اعمال به همه اعضای واحد</span>
+                    <select
+                      value={applyOrgUnitId}
+                      onChange={(e) => setApplyOrgUnitId(e.target.value)}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                    >
+                      <option value="">—</option>
+                      {orgUnitsFlat.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
+                <div className="space-y-1">
+                  <div className="font-medium text-slate-700 dark:text-slate-200">
+                    یا انتخاب مستقیم پرسنل ({applyPersonIds.length} نفر):
+                  </div>
+                  <div className="max-h-32 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2">
+                    {personnel
+                      .filter((p) => !p.is_developer)
+                      .map((p) => {
+                        const checked = applyPersonIds.includes(p.id);
+                        return (
+                          <label key={p.id} className="inline-flex items-center gap-1 cursor-pointer text-[11px]">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setApplyPersonIds((prev) =>
+                                  checked ? prev.filter((id) => id !== p.id) : [...prev, p.id],
+                                )
+                              }
+                            />
+                            <span className="truncate">{p.full_name}</span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={applyBusy || !applyTargetGroupId}
+                  onClick={async () => {
+                    if (!applyTargetGroupId) return;
+                    if (applyPersonIds.length === 0 && !applyRoleId && !applyOrgUnitId) {
+                      onNotifyError('حداقل یک فرد، سمت یا واحد سازمانی برای اعمال انتخاب کنید.');
+                      return;
+                    }
+                    setApplyBusy(true);
+                    try {
+                      const res = await api.applyPermissionGroup(applyTargetGroupId, {
+                        personnel_ids: applyPersonIds.length > 0 ? applyPersonIds : undefined,
+                        role_id: applyRoleId ? Number(applyRoleId) : undefined,
+                        org_unit_id: applyOrgUnitId ? Number(applyOrgUnitId) : undefined,
+                      });
+                      setApplyPersonIds([]);
+                      setApplyRoleId('');
+                      setApplyOrgUnitId('');
+                      await refreshAll();
+                      onDataMutated();
+                      onRefreshAppAuth?.();
+                      onNotifySaved(`دسترسی‌های گروهی برای ${res.applied_count} پرسنل اعمال شد.`);
+                    } catch (err) {
+                      onNotifyError(err instanceof Error ? err.message : 'خطا در اعمال دسترسی گروهی');
+                    } finally {
+                      setApplyBusy(false);
+                    }
+                  }}
+                  className="w-full py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {applyBusy ? 'در حال اعمال...' : 'اعمال یکجای دسترسی گروهی'}
+                </button>
               </div>
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                    <th className="py-2 px-3 text-right">پرسنل / کد</th>
-                    <th className="py-2 px-3 text-right">واحد / سمت</th>
-                    <th className="py-2 px-3 text-center">ساعات کارکرد گزارش‌ها</th>
-                    <th className="py-2 px-3 text-center">اضافه‌کار تاییدشده</th>
-                    <th className="py-2 px-3 text-center">اضافه‌کار در انتظار</th>
-                    <th className="py-2 px-3 text-center">ساعات مرخصی تاییدشده</th>
-                    <th className="py-2 px-3 text-center">جایگزینی شیفت</th>
-                    <th className="py-2 px-3 text-center">تعداد گزارش کار</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {hrSummary.rows.map((row) => (
-                    <tr key={row.personnel_id}>
-                      <td className="py-2 px-3 font-medium">
-                        {row.full_name} <span className="font-mono-tabular text-slate-400">({row.personnel_code})</span>
-                      </td>
-                      <td className="py-2 px-3 text-slate-500">
-                        {row.org_unit_name || '—'} · {row.role_title || '—'}
-                      </td>
-                      <td className="py-2 px-3 text-center font-mono-tabular">{formatDigits(row.work_hours_total, prefs.digits)}</td>
-                      <td className="py-2 px-3 text-center font-mono-tabular text-emerald-700 dark:text-emerald-400 font-semibold">
-                        {formatDigits(row.overtime_approved_hours, prefs.digits)}
-                      </td>
-                      <td className="py-2 px-3 text-center font-mono-tabular text-amber-700 dark:text-amber-400">
-                        {formatDigits(row.overtime_pending_hours, prefs.digits)}
-                      </td>
-                      <td className="py-2 px-3 text-center font-mono-tabular">{formatDigits(row.leave_approved_hours, prefs.digits)}</td>
-                      <td className="py-2 px-3 text-center font-mono-tabular">{formatDigits(row.swap_approved_count, prefs.digits)}</td>
-                      <td className="py-2 px-3 text-center font-mono-tabular">{formatDigits(row.work_reports_count, prefs.digits)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
       {/* TAB 6: Hierarchical Asset Responsibilities with Cascading Inheritance */}
       {tab === 'responsibilities' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {(canCreate || canEdit) && (
           <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
             <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
               انتساب مسئول به گره درختی (با توارث خودکار به زیرمجموعه‌ها)
@@ -3278,8 +3574,9 @@ export function PersonnelOrgBody({
               />
             </label>
           </div>
+          )}
 
-          <div className="lg:col-span-7 space-y-2.5">
+          <div className={`${canCreate || canEdit ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-2.5`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-semibold text-slate-800 dark:text-slate-100">
                 {showAllDirectResp
@@ -3335,18 +3632,22 @@ export function PersonnelOrgBody({
                       </td>
                       <td className="py-2.5 px-3 text-center">
                         {!r.is_inherited ? (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await api.deleteResponsibility(r.id);
-                              await refreshAll();
-                              onDataMutated();
-                              onNotifySaved('مسئولیت حذف شد.');
-                            }}
-                            className="text-red-700 dark:text-red-400 hover:underline cursor-pointer"
-                          >
-                            حذف
-                          </button>
+                          canDelete ? (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await api.deleteResponsibility(r.id);
+                                await refreshAll();
+                                onDataMutated();
+                                onNotifySaved('مسئولیت حذف شد.');
+                              }}
+                              className="text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+                            >
+                              حذف
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">مستقیم</span>
+                          )
                         ) : (
                           <span className="text-[11px] text-slate-400">از والد</span>
                         )}

@@ -1,107 +1,135 @@
-# سامانه جامع نگهداری و تعمیرات پیشگیرانه (PM) — طرح ارتقای نسخه 0.0.0.4.2
+# PM (CMMS) System v0.0.0.5 Implementation Plan
 
-ارتقای جامع تجربه کاربری، پایداری عملیاتی و چرخه منابع انسانی فنی در سامانه PM با حفظ کامل داده‌های فعلی PostgreSQL و پشتیبانی آفلاین SQLite، شامل اتصال نقش‌دار اشخاص به تمام گره‌های دارایی و BOM، کنسول عیب‌یابی پیشرفته با خروجی‌های فیلترشده، تقویم جلالی سراسری بدون خطای زمانی، مدیریت پنجره‌های واکنش‌گرا، جداسازی داشبورد شخصی از نمای تخصصی PM و فرم اختصاصی «رویدادهای پرسنل» با چرخه کامل مرخصی، اضافه‌کار، تایید سلسله‌مراتبی و گزارش ماهانه.
+Upgrade the industrial CMMS platform to **v0.0.0.5** with zero-default database seeding, global Jalali date-time controls (`هم‌اکنون`), strict subordinate/unit RBAC isolation, Group Access Templates, dedicated **Warehouse Manager (`فرم انباردار`)** and **Administrative Affairs (`فرم امور اداری`)** modules, and configurable multi-stage warehouse part and purchase requisition workflows.
 
 ---
 
 ## User Review & Critical Decisions
 
 > [!IMPORTANT]
-> تصمیم‌های زیر بر اساس پاسخ‌های تاییدشده شما تنظیم شده‌اند و مبنای پیاده‌سازی نسخه **0.0.0.4.2** قرار می‌گیرند:
-
-- **تغییر و بازیابی رمز عبور در صفحه ورود (هر ۳ روش)**: کاربر از پنجره ورود می‌تواند با **(۱) نام کاربری و رمز فعلی**، **(۲) کد بازیابی یک‌بارمصرف صادرشده توسط مدیر یا توسعه‌دهنده** (دارای تاریخ انقضا و هش امن)، یا از طریق **(۳) بازنشانی مستقیم توسط مدیر مجاز در پنل پرسنلی** رمز عبور خود را تغییر دهد.
-- **مدیریت واکنش‌گرای پنجره‌ها بر اساس ابعاد صفحه**: در نمایشگرهای بزرگ (دسکتاپ و LCDهای عریض $\ge 1024\text{px}$) حالت **تک‌پنجره خودکار** پیش‌فرض است و باز کردن هر فرم، فرم‌های غیرسنجاق‌شده قبلی را به نوار پایین کمینه می‌کند؛ مگر اینکه کاربر **حالت چندپنجره‌ای** را قفل کند یا چند پنجره را هم‌زمان در نمای حداکثر نگه دارد. در نمایشگرهای کوچک‌تر ($< 1024\text{px}$) فرم فعال به‌صورت تمام‌صفحه باز شده و فرم‌های قبلی به‌صورت کمینه در نوار پایین دسترس‌پذیر می‌مانند.
-- **تقویم جلالی (شمسی) سراسری**: در تمام فرم‌ها، انتخاب‌گرهای تاریخ (DatePicker)، جداول، گزارش‌ها، فیلترها، تقویم شیفت و کارکردها به‌صورت پیش‌فرض از **تقویم ملی جلالی** استفاده می‌شود و نمایش میلادی تنها هنگام تغییر صریح تنظیمات کاربر به زبان انگلیسی فعال می‌شود. تمام تاریخ‌ها در سرور با تبدیل دقیق ریاضی بدون اختلاف منطقه زمانی به فرمت استاندارد ذخیره و همگام می‌شوند.
-- **خروجی و چاپ گزارش ماهانه**: فرم اختصاصی «رویدادهای پرسنل [نام کاربر]» و پنل پرسنلی از خروجی **اکسل چندشیتی (XLSX)**، **CSV** و **نمای چاپی آماده PDF** برای کارکرد، مرخصی و اضافه‌کار پشتیبانی می‌کنند.
+> **Phase 1 Clarifications Confirmed by User:**
+> - **Zero Default Data Injection & Empty Initialization**: All automatic sample and default shift seeding is removed from runtime startup so user-entered records are never polluted or overwritten; existing production and local databases retain all previously stored data cleanly without loss, while managers define shifts and shift codes completely from scratch.
+> - **Administrative Affairs (`فرم امور اداری`) Scope**: Combines hierarchical leave/swap and overtime approval queues, full employee administrative dossiers (`پرونده پرسنلی`), and organization-wide administrative rules/settings.
+> - **Warehouse Manager (`فرم انباردار`) & Stock Ledger**: Provides complete warehouse control (part creation/editing, replenishment, issue/deduction, stock re-check/audit), records every inventory movement under a traceable **document number (`شماره سند`)**, processes approved maintenance part requisitions, and manages the multi-stage purchase requisition cycle.
+> - **Subordinate & Org-Unit Visibility Scope**: Users with delegated personnel, access, or equipment permissions see and manage strictly their subordinate personnel, authorized subordinate org units, and scoped asset branches according to the explicit permissions granted by managers, with upper managers, peer branches, and unrelated machinery completely hidden.
 
 ---
 
 ## 1. Overview & Core Concept
 
-- **What It Does**:
-  1. امکان انتساب بدون محدودیت پرسنل به هر واحد، کارگاه، دستگاه، زیرمجموعه و آیتم BOM با تعریف دقیق نقش مسئولیت (`مسئول اصلی`، `پشتبان`، `بازرس` و نقش‌های سفارشی) و نمایش شفاف لیست مسئولین در نمای دارایی.
-  2. ثبت و رصد عمیق لاگ‌های فنی و خطاها (`زمان دقیق`، `فایل/ماژول`، `تابع`، `خط`، `Traceback`، `کاربر`، `Endpoint/اکشن`، `پارامترهای غیرحساس`) همراه با گروه‌بندی خطاهای مشابه، فیلتر، جستجو و دانلود تکی، فیلترشده یا کلی.
-  3. پیاده‌سازی موتور سراسری تاریخ شمسی (Jalali) در سمت کلاینت و سرور برای تمام جداول، فیلترها و انتخاب‌گرهای تاریخ بدون انحراف روز و منطقه زمانی.
-  4. نمایش نام کامل، نام کاربری/شماره پرسنلی و سمت شغلی در نوار عنوان بالای برنامه و افزودن تغییر/بازیابی سه‌مسیره رمز عبور در صفحه ورود.
-  5. جداسازی کامل **داشبورد شخصی کاربر** از **نمای تخصصی و کلان PM** و هوشمندسازی مدیریت پنجره‌ها متناسب با ابعاد صفحه.
-  6. افزودن فرم اختصاصی و پویا با عنوان **«رویدادهای پرسنل [نام کاربر]»** با تمرکز اولیه روی ثبت و پایش **اضافه‌کار**، سپس یکپارچه‌سازی مرخصی، جابه‌جایی شیفت، کارکرد ماهانه و خروجی XLSX/CSV/PDF؛ همراه با تایید سلسله‌مراتبی در فرم اطلاعات پرسنلی و فیلتر جانشین هم‌رده و هم‌واحد.
-  7. بازطراحی رابط کاربری واکنش‌گرا و کاربرپسند، تکمیل جزءبه‌جزء راهنمای کاربری و مستندات رسمی نسخه `0.0.0.4.2`.
-- **Target Audience**: اپراتورها، تکنیسین‌های شیفت، سرپرستان بخش‌ها، مدیران فنی/تولید/عامل، واحد منابع انسانی فنی و توسعه‌دهنده سامانه.
-- **Key Value**: حذف خطاهای تاریخی تقویم میلادی، کاهش شلوغی پنجره‌ها در کار روزانه، شفافیت کامل کارکرد و اضافه‌کار پرسنل با چرخه تایید سازمانی واقعی و عیب‌یابی فوری خطاهای عملیاتی.
+- **What It Does**: Evolves the dual-backend (PostgreSQL primary + offline SQLite fallback) Preventive Maintenance platform into a strictly permission-scoped, workflow-driven enterprise CMMS (`v0.0.0.5`) tailored for factory operations, maintenance, warehousing, and personnel administration.
+- **Target Audience / Persona**:
+  - **Technicians & Operators**: Log breakdowns using Jalali timestamps with one-click `هم‌اکنون`, open linked Work Orders from breakdown tickets, view equipment parts, and submit part or purchase requisitions.
+  - **Supervisors & Plant Managers**: Define group and per-user access profiles, build shift schedules from scratch, configure multi-stage approval chains per user, and review scoped personnel, part, and purchase requests.
+  - **Storekeepers (`انباردار`)**: Control warehouse stock with numbered ledger documents, perform stock re-checks/audits, dispatch approved work-order parts, and verify incoming purchases.
+  - **Administrative Officers (`امور اداری`)**: Approve leave/overtime escalations, maintain personnel HR dossiers, and configure attendance/administrative parameters.
+- **Key Value**: Eliminates calendar mismatches, unintended data seeding, cross-department data leakage, and untracked spare-parts consumption by linking maintenance tickets directly to auditable approval chains and warehouse documents.
 
 ---
 
 ## 2. User Experience & Visual Design
 
 - **Key User Flows**:
-  - **جریان ورود و تغییر رمز عبور**: کاربر در پنجره ورود میان سه زبانه «ورود»، «ثبت‌نام سریع» و «تغییر / بازیابی رمز» جابه‌جا می‌شود؛ در حالت تغییر رمز، یا رمز فعلی را وارد می‌کند یا کد یک‌بارمصرف دریافتی از مدیر را ثبت کرده و پس از بررسی پیچیدگی رمز جدید، رمز به‌صورت امن به‌روزرسانی می‌شود.
-  - **داشبورد دوحالته در صفحه اصلی**: بلافاصله پس از ورود، کاربر **نمای شخصی** (تعداد شیفت و کد شیفت امروز، دستور کارهای ارجاع‌شده، اعلان‌های خرابی، خلاصه مرخصی و اضافه‌کار این ماه، و میان‌بر به «رویدادهای پرسنل [نام کاربر]») را می‌بیند و با یک کلیک وارد تب **«نمای تخصصی PM»** (MTBF، MTTR، آماده‌به‌کار بودن، کسری انبار و میان‌بر کل ماژول‌ها) می‌شود.
-  - **انتساب مسئولیت دارایی**: در درخت دارایی‌ها و ساختار BOM، روی هر گره دکمه اتصال پرسنل با انتخاب نقش (`مسئول اصلی` / `پشتبان` / `بازرس` / دلخواه) و انتخاب چندگانه زیرمجموعه قرار می‌گیرد و جدول مسئولین مستقیم و به ارث‌رسیده در همان نما دیده می‌شود.
-  - **مرخصی، اضافه‌کار و تایید سلسله‌مراتبی**: کاربر در فرم «رویدادهای پرسنل [نام خودش]» نام خودش را به‌صورت خودکار و قفل‌شده می‌بیند؛ هنگام ثبت مرخصی یا جابه‌جایی، فهرست جانشین‌ها فقط شامل همکاران هم‌رده و هم‌واحد/هم‌حوزه است. سرپرستان و مدیران در تب اختصاصی تاییدات فرم پرسنلی درخواست‌های مرخصی، جابه‌جایی و اضافه‌کار زیرمجموعه خود را تایید یا رد کرده و گزارش جمع ماهانه را در قالب XLSX، CSV یا چاپ PDF دریافت می‌کنند.
-- **Visual Identity & Theme**:
-  - پیروی از الگوی **Enterprise SaaS / Command Workspace**: پس‌زمینه خنثی و شفاف (سفید/اسلیت در تم روشن، سرمه‌ای تیره استاندارد در تم تیره با حفظ متغیر تم `.dark`)، عمق تک‌سطحی با خطوط جداکننده ظریف، تیترهای واضح فارسی با فونت خوانا و اعداد تماماً `tabular-nums` برای ساعت‌ها، کدهای فنی و تاریخ‌های جلالی.
-  - رعایت انضباط متادیتای بدون برچسب‌های کپسولی شلوغ، کنترل‌های تک‌خطی در نوار بالای صفحه (عنوان سامانه، اطلاعات کاربر و سمت، وضعیت نشست و جابه‌جایی تم/زبان) و تطبیق کامل چیدمان با نمایشگرهای عریض و کوچک بدون بریدگی افقی.
-- **Interactive Feedback & Motion**:
-  - استفاده از JalaliDatePicker سبک با هایلایت امروز و انتخاب یک‌کلیکی روز، اعلان وضعیت لحظه‌ای پس از ذخیره/تایید، حالت‌های اسکلتون بارگذاری و نمایش پیام دقیق خطا در فرم و نوار پایین پنجره.
+  1. **Global Jalali Date-Time & `"هم‌اکنون"` Controls**: Every date and date-time field across Emergency Breakdowns, Stop Resolution, Work Reports, Work Orders, Leave/Overtime, Warehouse Documents, and Administrative Dossiers uses a unified Jalali date-time selector (switching to Gregorian only when English language is explicitly chosen), paired with a single-click **`هم‌اکنون`** button that populates current Tehran date, exact time, and live contextual metadata.
+  2. **Clean Form Separation (`رویدادهای پرسنلی` vs `سازمان‌ها و پرسنل`)**: Leave requests, shift swaps, overtime logging, and monthly attendance/performance reports reside exclusively inside **`رویدادهای پرسنل`**, leaving **`سازمان‌ها و پرسنل`** focused on Org Units, Hierarchy Roles, Personnel Roster, Individual & Group Access Templates (**`ایجاد دسترسی‌های گروهی`**), Approval Chain configuration, and from-scratch Shift & Shift-Code builders.
+  3. **Maintenance Breakdown → Work Order → Part Request → Warehouse Dispatch**: Clicking any emergency breakdown ticket opens its linked Work Order view showing the target machine, its BOM/spare parts list, and an inline **`درخواست قطعه از انبار`** action. Submitting the request triggers the user's configured hierarchical approval chain; final approval places the request in the Storekeeper's dispatch queue to issue stock under an official exit document.
+  4. **Warehouse & Purchase Workflows (`فرم انباردار`)**: Dedicated menu workspace offering tabs for Approved Part Dispatches, Purchase Requisitions (`درخواست خرید به انبار` with requester → supervisor → upper manager → storekeeper receipt verification), Full Inventory & Stock Replenishment/Deduction with Document Numbers (`شماره سند`), Physical Stock Re-Check / Audit (`انبارگردانی و بررسی مجدد`), Ledger History, and Warehouse Settings.
+  5. **Administrative Affairs (`فرم امور اداری`)**: Dedicated menu workspace offering tabs for HR Leave & Overtime Approval Queue, Personnel Dossiers (`پرونده پرسنلی` with contract details, Jalali employment milestones, notes, and disk-stored attachments), and Administrative Settings.
+- **Visual Identity & SaaS Dashboard Discipline**:
+  - Preserves the high-density industrial SaaS light/dark dual theme (`60%` clean neutral canvas, `30%` flat `1px`-bordered structural panels with single-level elevation, `10%` crisp blue/amber/emerald/crimson semantic accents paired with explicit Persian labels).
+  - Enforces strict `tabular-nums` alignment across document numbers, stock counts, Jalali timestamps, and shift rotation grids.
+  - Applies strict **UI Action Visibility ("Invisible App")**: Create, import, adjust-stock, delete, approve, and status-transition buttons render only when the user holds the matching granular module permission and target row/subordinate authority.
+- **Interactive Feedback & States**:
+  - Every new and updated workspace tab includes populated, empty-state (with primary "build from scratch" actions), loading skeleton, and validation/error states, plus instant response feedback banners in the standard `Save / Cancel` window chrome.
 
 ---
 
 ## 3. Key Product Decisions & Trade-Offs
 
-- **Decision 1 — الگوریتم ریاضی مستقل تبدیل جلالی/میلادی بدون وابستگی خارجی**:
-  - *Chosen Approach*: پیاده‌سازی تبدیل دوطرفه جلالی ↔ میلادی به‌صورت خالص در سرور و کلاینت (بدون تکیه به پکیج‌های بیرونی یا محدودیت `Intl` در مرورگرهای قدیمی اندروید) با نرمال‌سازی زمان محلی `Asia/Tehran` روی کلید تاریخ `YYYY-MM-DD`.
-  - *Why*: از بروز خطای جابه‌جایی یک روز بر اثر تفاوت UTC در تبدیل تاریخ‌ها جلوگیری می‌کند و روی محیط‌های Termux، Pydroid3 و کلاد دقیقاً خروجی یکسان می‌دهد.
-- **Decision 2 — جدول و جریان مستقل برای اضافه‌کار (`personnel_overtime`) پیش از ادغام گزارش ماهانه**:
-  - *Chosen Approach*: ایجاد موجودیت مستقل `personnel_overtime` متصل به `personnel`، `org_units` و اختیاری به `work_orders`/`em_logs` در هر دو اسکیمای PostgreSQL و SQLite، و ترکیب آن با `personnel_leave_swaps` و `work_reports` در نمای تجمیعی ماهانه.
-  - *Why*: طبق ترتیب مورد انتظار شما، بخش اضافه‌کار ابتدا کاملاً تثبیت می‌شود و امکان تفکیک دقیق «جمع مرخصی ماهانه» از «جمع اضافه‌کار ماهانه» در گزارش‌ها و چاپ فراهم می‌شود.
-- **Decision 3 — محدودسازی هوشمند جانشین مرخصی در سمت سرور و کلاینت**:
-  - *Chosen Approach*: محاسبه فهرست جانشین‌های مجاز در سرور بر پایه هم‌واحد بودن (`org_unit_id` یا والد/فرزند مستقیم همان شاخه) و هم‌ردگی رتبه سازمانی (`|rank_a - rank_b| <= 1` یا اشتراک حوزه فنی) و بازگرداندن لیست فیلترشده به فرم.
-  - *Why*: جلوگیری کامل از انتخاب تصادفی مدیران ارشد یا پرسنل واحدهای غیرمرتبط برای شیفت‌های عملیاتی، هم در رابط کاربری و هم در اعتبارسنجی سمت سرور.
+- **Decision 1: Strict Zero-Default Database Seeding**
+  - *Chosen Approach*: Remove automatic sample factory/assets/parts/EM logs and preset shift/rotation seeding from database initialization; retain only schema creation, idempotent migrations, and version changelog sync.
+  - *Why*: Ensures upgraded production databases never receive unwanted demo rows and gives managers a clean slate to define their own shifts, codes, and organizational trees.
+  - *Trade-Off*: On a brand-new empty database with zero accounts, the login gate continues to support registering the first Administrator/Developer account directly; all shift and organizational views include clear empty states guiding creation from scratch.
+- **Decision 2: Immutable Warehouse Document Ledger Alongside Stock Adjustments**
+  - *Chosen Approach*: Every warehouse change (replenishment, manual issue, approved work-order dispatch, purchase receipt, or stock audit variance) writes a numbered ledger document and updates part quantities atomically within a single database transaction.
+  - *Why*: Provides full auditability (`شماره سند`) and supports Warehouse Re-Check / Audit workflows without altering existing inventory search performance.
+- **Decision 3: Configurable Per-User / Per-Group Approval Chains**
+  - *Chosen Approach*: Store an ordered approval chain structure (e.g., Direct Supervisor → Unit Manager → Senior Director, or explicit approver roles/IDs) per user and per access group, defaulting dynamically from the org/supervisor tree if left automatic.
+  - *Why*: Gives managers fine-grained control over sensitive part requisitions and purchase approvals for every technician or department without hardcoding company-specific titles.
+- **Decision 4: Unified Client + Server Subordinate & Asset Isolation**
+  - *Chosen Approach*: Enforce subordinate personnel, allowed org-unit subtree, and scoped asset subtree filters inside backend repositories and mutation checks, mirrored in UI form selectors and action buttons.
+  - *Why*: Prevents horizontal or upward privilege escalation (`CWE-639` / `CWE-862`) and guarantees users never view or edit personnel or machinery outside their authorized span.
 
 ---
 
-## 4. Technical Architecture & Data Strategy
+## 4. Technical Architecture & Data Strategy *(Technical Reference)*
+
+### Architecture & Workflow Diagram
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│                 Frontend SPA (Responsive Single/Multi-Window)                │
-│  ┌─────────────────────┐  ┌─────────────────────┐  ┌──────────────────────┐  │
-│  │ Titlebar (User+Role)│  │ Main View Splitter  │  │ Global Jalali Engine │  │
-│  │ & Multi-Win Toggle  │  │ Personal | PM Pro   │  │ Picker + Formatter   │  │
-│  └──────────┬──────────┘  └──────────┬──────────┘  └──────────┬───────────┘  │
-│             └────────────────────────┼────────────────────────┘              │
-│  ┌───────────────────┐  ┌────────────▼────────────┐  ┌────────────────────┐  │
-│  │ LoginGate (3-Way  │  │ Personal Events Form    │  │ Forensic Log &     │  │
-│  │ Auth + ResetPwd)  │  │ [نام کاربر] + Overtime │  │ Scoped Asset Link  │  │
-│  └─────────┬─────────┘  └────────────┬────────────┘  └──────────┬─────────┘  │
-└────────────┼─────────────────────────┼──────────────────────────┼────────────┘
-             │                         │                          │
-             ▼                         ▼                          ▼
+│  React Workspace SPA (v0.0.0.5)                                              │
+│  ┌───────────────────────┬──────────────────────────┬──────────────────────┐ │
+│  │ Operations & Maint.   │ Warehouse & HR Modules   │ Admin & RBAC Setup   │ │
+│  │ • EM Logs & Work Rpts │ • فرم انباردار           │ • سازمان‌ها و پرسنل   │ │
+│  │   (Jalali + هم‌اکنون) │   - Stock + Docs (سند)   │   - ایجـاد دسترسـی‌هـای │ │
+│  │ • Work Orders & BOM   │   - Stock Audit          │     گـروهـی           │ │
+│  │   - Link from EM      │   - Part Dispatches      │   - Approval Chains  │ │
+│  │   - Request Part CTA  │   - Purchase Requests    │   - Scratch Shifts   │ │
+│  │ • رویدادهای پرسنلی    │ • فرم امور اداری         │ • Docs & Versions    │ │
+│  │   (Leave/Overtime/HR) │   - Approvals & Dossiers │   (0.0.0.5)          │ │
+│  └───────────┬───────────┴────────────┬─────────────┴──────────┬───────────┘ │
+└──────────────┼────────────────────────┼────────────────────────┼─────────────┘
+               │ Strict RBAC & Scope    │ Authenticated API      │
+               ▼                        ▼                        ▼
 ┌──────────────────────────────────────────────────────────────────────────────┐
-│                 Unified API Router & Security Enforcement                  │
-│  • 3-Path Password Change/Recovery    • Scoped Peer Replacement Resolver     │
-│  • Hierarchical Approval Guard        • Single/Grouped Log Export (CSV/JSON) │
-│  • Jalali <-> ISO Date Normalizer     • Monthly Summary + XLSX/CSV/Print     │
-└──────────────────────────────────┬───────────────────────────────────────────┘
-                                   │
-          ┌────────────────────────┴────────────────────────┐
-          ▼                                                 ▼
-┌──────────────────────────────────┐      ┌────────────────────────────────────┐
-│  PostgreSQL (Cloud SQL Primary)  │      │  SQLite Offline Fallback (Android) │
-│  • personnel_overtime (new)      │      │  • Mirrored schema & auto-alter    │
-│  • asset_responsibilities (role) │      │  • External storage/logs/backups   │
-│  • password_reset_codes / logs   │      └────────────────────────────────────┘
-└──────────────────────────────────┘
+│  Python Form Builder & REST Router (Pure Stdlib / WSGI)                      │
+│  • Module + Action RBAC (`view/create/edit/delete/export/import/approve`)    │
+│  • Subordinate Person + Org-Unit + Asset Subtree Enforcement                 │
+│  • Multi-Stage Approval Routing & Targeted Notifications                     │
+└──────────────┬────────────────────────────────────────┬──────────────────────┘
+               │                                        │
+               ▼                                        ▼
+┌──────────────────────────────────┐     ┌─────────────────────────────────────┐
+│  PostgreSQL Primary / SQLite     │     │  External Disk / S3 File Storage    │
+│  • Core CMMS + Shifts + RBAC     │     │  • HR Dossier Attachments           │
+│  • Permission Groups & Chains    │     │  • Warehouse / Audit Docs & Photos  │
+│  • Warehouse Docs & Audits       │     │  • Forensic Logs & Backups          │
+│  • Part & Purchase Requisitions  │     │                                     │
+└──────────────────────────────────┘     └─────────────────────────────────────┘
 ```
 
-- **Data Model & Schema Upgrades**:
-  - افزودن جدول `personnel_overtime` (شناسه پرسنل، تاریخ، ساعت شروع و پایان، جمع ساعت، نوع اضافه‌کار، وضعیت تایید، تاییدکننده، شماره دستور کار مرتبط اختیاری، توضیحات).
-  - ارتقای جدول `asset_responsibilities` برای ثبت دقیق `responsibility_role` (`primary`، `backup`، `inspector`، `custom`) همراه با عنوان وظیفه و رفع کامل محدودیت اتصال چندگانه در سطوح پایین BOM.
-  - افزودن ستون‌ها و جدول پشتیبانی برای کد بازیابی رمز عبور (`reset_code_hash`, `reset_code_expires_at`, `reset_issued_by`) روی `personnel` به‌همراه تکمیل متادیتای `app_logs` (`action_name`, `error_signature`, `username`, `client_context`).
-  - بازتاب کامل تغییرات در هر دو لایه PostgreSQL (با اجرای به‌روزرسانی اسکیمای Cloud SQL پس از تایید طرح) و SQLite آفلاین بدون حذف یا تغییر داده‌های موجود.
-- **Security Safeguards**:
-  - تمام رمزهای عبور و کدهای بازیابی با الگوریتم `scrypt` روی سرور هش می‌شوند؛ نمایش رمز یا پارامترهای حساس در لاگ‌ها مسدود و پالایش (`***REDACTED***`) می‌شود.
-  - تایید یا رد مرخصی و اضافه‌کار و همچنین صدور کد بازیابی در سرور فقط برای مدیران بالادستی همان واحد یا رده‌های مجاز ۱ و ۲ (و توسعه‌دهنده) مجاز است و مسیرهای عمومی بدون احراز هویت هیچ داده عملیاتی فاش نمی‌کنند.
-- **Interactive Component & State Mapping**:
-  - کنترل‌گر پنجره‌ها در لایه اصلی وضعیت `windowLayoutMode` (`auto-single` بر اساس عرض صفحه $\ge 1024$ یا تمام‌صفحه در نمایشگر کوچک، و `multi-locked` برای چندپنجره‌ای هم‌زمان) و ویژگی `pinned/maximized` هر پنجره را مدیریت می‌کند تا باز کردن فرم جدید یا سوئیچ به داشبورد کاملاً قابل پیش‌بینی باشد.
-  - فرم جدید «رویدادهای پرسنل [نام کاربر]» و پنل مدیریت پرسنلی مستقیماً به اندپوینت‌های `overtime`، `leave-swaps` و `monthly-summary` متصل می‌شوند تا محاسبه خلاصه ماهانه و تولید فایل‌های اکسل چندشیتی و قالب چاپی PDF به‌صورت آنی و دقیق انجام شود.
+### Multi-Stage Requisition & Warehouse Approval Flow
+
+```
+  [EM Breakdown Ticket] ──click──▶ [Work Order View + Machine Spare Parts]
+                                            │
+                          select part + qty │ ("درخواست قطعه از انبار")
+                                            ▼
+                              [Part Requisition Created]
+                                            │
+          ┌─────────────────────────────────┴────────────────────────────────┐
+          ▼ (Stage 1..N per user's approval chain)                           ▼
+  [Supervisor ─▶ Manager ─▶ Senior Manager]                    [Purchase Requisition]
+   (Notifications + Approve/Reject per stage)                  (User ─▶ Sup ─▶ Upper Mgr)
+          │ Approved                                                         │ Approved
+          ▼                                                                  ▼
+  [Storekeeper Dispatch Queue]                               [Storekeeper Receipt Verify]
+          │ Confirm Delivery                                                 │ Confirm Receipt
+          ▼                                                                  ▼
+  [WH-OUT Document + Deduct Stock + Link to WO]              [WH-IN Document + Add Stock]
+```
+
+### Data Model & Schema Additions (Both SQLite & PostgreSQL + Pre-Flight Safe)
+
+- **Permission Groups (`permission_groups`)**: Stores reusable named group access profiles (group name, target role/rank metadata, per-module `view/create/edit/delete/export/import/approve` matrix, default org/asset scope behavior, and default approval chain template) plus `personnel.permission_group_id` and `personnel.approval_chain_json`.
+- **Warehouse Ledger & Stock Audits (`warehouse_documents`, `warehouse_document_items`, `warehouse_audits`, `warehouse_audit_items`)**: Stores auto-numbered receipts, issues, transfers, adjustments, and physical re-check audits with system quantity vs. counted quantity, discrepancy delta, actor ID, timestamp, and related work-order/requisition references.
+- **Part Requisitions (`part_requisitions`)**: Tracks technician requests from breakdown/work order through ordered JSON/relational approval stages (`pending_stage_1..N`, `ready_for_storekeeper`, `delivered`, `rejected`), selected spare part, requested vs. delivered quantity, and warehouse document link.
+- **Purchase Requisitions (`purchase_requests`)**: Tracks user purchase requests through configurable multi-stage management approvals (`pending_supervisor`, `pending_upper_manager`, `ready_for_storekeeper`, `received`, `rejected`), unit price/vendor notes, and storekeeper receipt confirmation linked to a `WH-IN` ledger document.
+- **Administrative Dossiers & Module Settings (`personnel_dossiers`, `system_settings`)**: Stores employee contract type, employment Jalali date, national/insurance IDs, HR notes, disk attachment links, plus structured JSON settings for **Warehouse (`storekeeper_settings`)** and **Administrative Affairs (`admin_affairs_settings`)**.
+
+### Interactive Component & State Mapping
+
+- **Unified Jalali Date-Time Picker (`JalaliDatePicker` & `JalaliDateTimePicker`)**: Exposes `showNowButton` (`هم‌اکنون`) wired to current Asia/Tehran date/time utilities; replaces all remaining browser `datetime-local` inputs across Emergency Breakdowns, Stop Resolution, Work Reports, and new Warehouse/Admin forms.
+- **Permission-Aware Interactive Guards**: Every view checks `canUserDo(currentUser, moduleKey, action)` plus row-level ownership/subordinate checks (`canActOnPerson`, `canEditAsset`) so restricted users never see unauthorized action buttons or non-subordinate records.
+- **Zero-Regression Version Upgrade (`0.0.0.5`)**: Unifies entry launcher, runtime config, frontend metadata, build assets, installation/architecture guides, and bilingual (`FA` / `EN`) changelog entries under **`0.0.0.5`**, removing obsolete launcher artifacts and ensuring pre-flight schema migration works identically across upgraded SQLite and live PostgreSQL databases.

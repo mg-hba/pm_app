@@ -1,6 +1,6 @@
 {
-  "summary":  "Comprehensive architecture and UX implementation plan for PM System v0.0.0.4.2 covering asset-personnel linking roles, deep forensic logging with filtered exports, global Jalali calendar engine, user titlebar, 3-path login password change/recovery, responsive single/multi-window orchestration, Personal Dashboard vs Specialized PM split, dynamic Personal Events form with overtime & monthly XLSX/CSV/PDF export, scoped replacement filtering, and hierarchical approvals.",
-  "updatedAt":  "2026-12-29T05:45:56.671833937Z",
+  "summary":  "Comprehensive implementation plan for CMMS v0.0.0.5 covering global Jalali date-time pickers with instant Now controls, strict subordinate and unit RBAC scoping, moving personal HR events out of Org settings, full Warehouse Manager and Administrative Affairs modules, scratch-only shifts with zero default DB seeding, configurable multi-stage part/purchase requisition approval workflows, and Group Access Templates.",
+  "updatedAt":  "2026-12-30T06:57:07.151042957Z",
   "requestFeedback":  true,
   "userFacing":  true
 }

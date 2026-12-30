@@ -19,6 +19,7 @@ import type {
 import {
   getCurrentJalaliYM,
   getCurrentTehranDateIso,
+  getCurrentTehranTimeHm,
   JALALI_MONTHS_FA,
 } from '../../utils/jalali';
 import { JalaliDatePicker } from '../JalaliDatePicker';
@@ -100,8 +101,13 @@ export function PersonalEventsBody({
   const todayIso = useMemo(() => getCurrentTehranDateIso(), []);
   const d = (val: string | number | null | undefined) => formatDigits(val, prefs.digits);
 
+  const canCreateEvent =
+    canUserDo(currentUser, 'personal_events', 'create') || canUserDo(currentUser, 'personal_events', 'edit');
+  const canDeleteEvent = canUserDo(currentUser, 'personal_events', 'delete');
+  const canExportReport = canUserDo(currentUser, 'personal_events', 'export');
   const canApprove =
     Boolean(currentUser?.is_developer) ||
+    canUserDo(currentUser, 'admin_affairs', 'approve') ||
     canUserDo(currentUser, 'personnel_org', 'approve') ||
     (currentUser?.role_rank !== undefined && currentUser?.role_rank !== null && currentUser.role_rank <= 2);
 
@@ -403,6 +409,7 @@ export function PersonalEventsBody({
       {/* TAB 1: OVERTIME */}
       {activeTab === 'overtime' && (
         <div className="space-y-5">
+          {canCreateEvent && (
           <form
             onSubmit={handleSubmitOvertime}
             className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
@@ -416,7 +423,19 @@ export function PersonalEventsBody({
                 <JalaliDatePicker value={otDate} onChange={setOtDate} prefs={prefs} required />
               </div>
               <label className="block space-y-1">
-                <span className="text-slate-600 dark:text-slate-300">ساعت شروع *</span>
+                <span className="text-slate-600 dark:text-slate-300 flex items-center justify-between gap-1">
+                  <span>ساعت شروع *</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOtDate(getCurrentTehranDateIso());
+                      setOtStart(getCurrentTehranTimeHm());
+                    }}
+                    className="text-[10px] text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    هم‌اکنون
+                  </button>
+                </span>
                 <input
                   type="time"
                   required
@@ -483,6 +502,7 @@ export function PersonalEventsBody({
               </button>
             </div>
           </form>
+          )}
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 font-semibold">
@@ -551,7 +571,9 @@ export function PersonalEventsBody({
                               </button>
                             </>
                           )}
-                          {((isOwner && item.status === 'pending') || currentUser?.is_developer) && (
+                          {((isOwner && item.status === 'pending' && canCreateEvent) ||
+                            canDeleteEvent ||
+                            currentUser?.is_developer) && (
                             <button
                               type="button"
                               onClick={() => void handleDeleteOvertime(item.id)}
@@ -581,6 +603,7 @@ export function PersonalEventsBody({
       {/* TAB 2: LEAVE & SHIFT SWAP (WITH GUARDRAILS) */}
       {activeTab === 'leave_swap' && (
         <div className="space-y-5">
+          {canCreateEvent && (
           <form
             onSubmit={handleSubmitLeaveSwap}
             className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
@@ -640,7 +663,21 @@ export function PersonalEventsBody({
               </label>
 
               <label className="block space-y-1">
-                <span className="text-slate-600 dark:text-slate-300">ساعت شروع</span>
+                <span className="text-slate-600 dark:text-slate-300 flex items-center justify-between gap-1">
+                  <span>ساعت شروع</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nowD = getCurrentTehranDateIso();
+                      setLsStartDate(nowD);
+                      setLsEndDate(nowD);
+                      setLsStartTime(getCurrentTehranTimeHm());
+                    }}
+                    className="text-[10px] text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    هم‌اکنون
+                  </button>
+                </span>
                 <input
                   type="time"
                   value={lsStartTime}
@@ -684,6 +721,7 @@ export function PersonalEventsBody({
               </button>
             </div>
           </form>
+          )}
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 font-semibold">
@@ -747,7 +785,9 @@ export function PersonalEventsBody({
                               </button>
                             </>
                           )}
-                          {((isOwner && ls.status === 'pending') || currentUser?.is_developer) && (
+                          {((isOwner && ls.status === 'pending' && canCreateEvent) ||
+                            canDeleteEvent ||
+                            currentUser?.is_developer) && (
                             <button
                               type="button"
                               onClick={() => void handleDeleteLeaveSwap(ls.id)}
@@ -799,34 +839,38 @@ export function PersonalEventsBody({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  void api.exportPersonalEventsReport({
-                    format: 'xlsx',
-                    personnel_id: canApprove ? selectedPersonId : currentUser?.id,
-                    year: jYear,
-                    month: jMonth,
-                  })
-                }
-                className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
-              >
-                اکسل چندشیتی (.xlsx)
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void api.exportPersonalEventsReport({
-                    format: 'csv',
-                    personnel_id: canApprove ? selectedPersonId : currentUser?.id,
-                    year: jYear,
-                    month: jMonth,
-                  })
-                }
-                className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 font-medium cursor-pointer"
-              >
-                خروجی CSV
-              </button>
+              {canExportReport && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void api.exportPersonalEventsReport({
+                        format: 'xlsx',
+                        personnel_id: canApprove ? selectedPersonId : currentUser?.id,
+                        year: jYear,
+                        month: jMonth,
+                      })
+                    }
+                    className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+                  >
+                    اکسل چندشیتی (.xlsx)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void api.exportPersonalEventsReport({
+                        format: 'csv',
+                        personnel_id: canApprove ? selectedPersonId : currentUser?.id,
+                        year: jYear,
+                        month: jMonth,
+                      })
+                    }
+                    className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 font-medium cursor-pointer"
+                  >
+                    خروجی CSV
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => window.print()}

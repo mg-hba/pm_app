@@ -1,6 +1,7 @@
 """
 Server-side access scoping, granular per-module CRUD+/export/import/approve checks,
-operator parts restriction, subordinate hierarchy resolution, and upper-manager escalation lookup.
+operator parts restriction, strict subordinate hierarchy & org-unit isolation,
+asset subtree resolution, and upper-manager escalation lookup.
 Never exposes or tags stealth Developer accounts (is_developer = 1).
 """
 
@@ -78,7 +79,7 @@ def is_operator_hide_parts(user: dict[str, Any] | None) -> bool:
     return role_title == "اپراتور"
 
 
-def parse_scoped_asset_ids(raw: Any) -> list[int]:
+def parse_id_list(raw: Any) -> list[int]:
     if isinstance(raw, list):
         items = raw
     else:
@@ -95,6 +96,14 @@ def parse_scoped_asset_ids(raw: Any) -> list[int]:
         except (TypeError, ValueError):
             continue
     return out
+
+
+def parse_scoped_asset_ids(raw: Any) -> list[int]:
+    return parse_id_list(raw)
+
+
+def parse_scoped_unit_ids(raw: Any) -> list[int]:
+    return parse_id_list(raw)
 
 
 def expand_asset_subtree_ids(root_ids: list[int], all_nodes: list[dict[str, Any]]) -> set[int]:
@@ -114,6 +123,117 @@ def expand_asset_subtree_ids(root_ids: list[int], all_nodes: list[dict[str, Any]
     return seen
 
 
+def get_allowed_org_unit_ids(user: dict[str, Any] | None, conn: Any) -> set[int] | None:
+    """
+    Returns None for unrestricted users (developer / is_admin),
+    or the set of org_unit IDs strictly under user's own unit(s) & explicitly granted scoped_org_unit_ids.
+    """
+    if not user or is_unrestricted_user(user):
+        return None
+
+    my_rank = int(user.get("role_rank") or 99)
+    my_unit_id = user.get("org_unit_id")
+    explicit_units = parse_scoped_unit_ids(user.get("scoped_org_unit_ids"))
+
+    all_units = [dict(r) for r in conn.execute("SELECT id, parent_id, code FROM org_units").fetchall()]
+    if my_rank == 1 and my_unit_id is None and not explicit_units:
+        return None
+
+    seed_units: list[int] = list(explicit_units)
+    if my_unit_id not in (None, "", 0, "0"):
+        uid_int = int(my_unit_id)
+        if uid_int not in seed_units:
+            seed_units.append(uid_int)
+
+    if not seed_units:
+        return set()
+
+    children_map: dict[int | None, list[int]] = {}
+    for u in all_units:
+        children_map.setdefault(u.get("parent_id"), []).append(int(u["id"]))
+
+    seen: set[int] = set()
+    stack = list(seed_units)
+    while stack:
+        uid = stack.pop()
+        if uid in seen:
+            continue
+        seen.add(uid)
+        for ch in children_map.get(uid, []):
+            if ch not in seen:
+                stack.append(ch)
+    return seen
+
+
+def get_subordinate_person_ids(user: dict[str, Any] | None, conn: Any) -> set[int] | None:
+    """
+    Strictly collects personnel visible/manageable by `user`:
+      - Self (`user.id`)
+      - Direct and indirect subordinates via `supervisor_id`
+      - Personnel inside user's allowed org_unit subtree strictly BELOW user's hierarchy rank (`role_rank > my_rank`)
+    Never includes upper managers or peer/other-organization personnel.
+    """
+    if not user or is_unrestricted_user(user):
+        return None
+    my_id = int(user["id"])
+    my_rank = int(user.get("role_rank") or 99)
+
+    all_people = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT p.id, p.supervisor_id, p.org_unit_id, COALESCE(r.hierarchy_rank, 99) AS role_rank
+            FROM personnel p
+            LEFT JOIN org_roles r ON r.id = p.role_id
+            WHERE COALESCE(p.is_developer, 0) = 0
+            """
+        ).fetchall()
+    ]
+
+    result: set[int] = {my_id}
+    children_sup: dict[int, list[int]] = {}
+    for p in all_people:
+        if p.get("supervisor_id"):
+            children_sup.setdefault(int(p["supervisor_id"]), []).append(int(p["id"]))
+    stack = [my_id]
+    while stack:
+        curr = stack.pop()
+        for sub_id in children_sup.get(curr, []):
+            if sub_id not in result:
+                result.add(sub_id)
+                stack.append(sub_id)
+
+    allowed_units = get_allowed_org_unit_ids(user, conn)
+    for p in all_people:
+        pid = int(p["id"])
+        prank = int(p["role_rank"])
+        p_unit = p.get("org_unit_id")
+        if prank <= my_rank:
+            continue
+        if allowed_units is None:
+            result.add(pid)
+        elif p_unit is not None and int(p_unit) in allowed_units:
+            result.add(pid)
+
+    return result
+
+
+def can_manage_person(actor_user: dict[str, Any] | None, target_person_id: int, conn: Any) -> bool:
+    if not actor_user:
+        return False
+    row = conn.execute("SELECT id, is_developer FROM personnel WHERE id = ?", (int(target_person_id),)).fetchone()
+    if not row:
+        return False
+    if int(row["is_developer"] or 0) == 1:
+        return bool(actor_user.get("is_developer"))
+    if is_unrestricted_user(actor_user):
+        return True
+    sub_ids = get_subordinate_person_ids(actor_user, conn)
+    if sub_ids is None:
+        return True
+    return int(target_person_id) in sub_ids
+
+
 def get_allowed_asset_subtree_ids(
     user: dict[str, Any] | None,
     conn: Any,
@@ -121,7 +241,11 @@ def get_allowed_asset_subtree_ids(
 ) -> set[int] | None:
     """
     Returns None if user has plant-wide asset visibility, or a set of allowed asset_node IDs
-    expanded downward from user.scoped_asset_ids (or asset_responsibilities fallback).
+    expanded downward from:
+      1) user.scoped_asset_ids (if explicitly configured), OR
+      2) user's own + direct subordinates' asset_responsibilities / scoped_asset_ids.
+    If a restricted non-admin user has zero scoped/responsible assets, returns empty set `set()`
+    so unrelated factory equipment never leaks.
     """
     if not user or is_unrestricted_user(user):
         return None
@@ -131,14 +255,31 @@ def get_allowed_asset_subtree_ids(
 
     scoped_roots = parse_scoped_asset_ids(user.get("scoped_asset_ids"))
     if not scoped_roots:
-        resp_rows = conn.execute(
-            "SELECT DISTINCT asset_node_id FROM asset_responsibilities WHERE personnel_id = ?",
-            (int(user["id"]),),
-        ).fetchall()
-        scoped_roots = [int(r["asset_node_id"]) for r in resp_rows]
+        sub_ids = get_subordinate_person_ids(user, conn)
+        person_ids = sorted(sub_ids) if sub_ids is not None else [int(user["id"])]
+        if person_ids:
+            ph = ",".join("?" for _ in person_ids)
+            resp_rows = conn.execute(
+                f"SELECT DISTINCT asset_node_id FROM asset_responsibilities WHERE personnel_id IN ({ph})",
+                person_ids,
+            ).fetchall()
+            scoped_roots = [int(r["asset_node_id"]) for r in resp_rows]
+
+            if not scoped_roots:
+                p_scoped_rows = conn.execute(
+                    f"SELECT scoped_asset_ids FROM personnel WHERE id IN ({ph})",
+                    person_ids,
+                ).fetchall()
+                for pr in p_scoped_rows:
+                    for aid in parse_scoped_asset_ids(pr["scoped_asset_ids"]):
+                        if aid not in scoped_roots:
+                            scoped_roots.append(aid)
 
     if not scoped_roots:
-        return None
+        my_rank = int(user.get("role_rank") or 99)
+        if my_rank == 1 and user.get("org_unit_id") is None and not parse_scoped_unit_ids(user.get("scoped_org_unit_ids")):
+            return None
+        return set()
 
     return expand_asset_subtree_ids(scoped_roots, all_nodes)
 
@@ -232,69 +373,6 @@ def filter_records_by_scope(
 
         out.append(rec)
     return out
-
-
-def get_subordinate_person_ids(user: dict[str, Any] | None, conn: Any) -> set[int] | None:
-    if not user or is_unrestricted_user(user):
-        return None
-    my_id = int(user["id"])
-    my_rank = int(user.get("role_rank") or 99)
-    my_unit_id = user.get("org_unit_id")
-
-    all_people = [
-        dict(r)
-        for r in conn.execute(
-            """
-            SELECT p.id, p.supervisor_id, p.org_unit_id, COALESCE(r.hierarchy_rank, 99) AS role_rank
-            FROM personnel p
-            LEFT JOIN org_roles r ON r.id = p.role_id
-            WHERE COALESCE(p.is_developer, 0) = 0
-            """
-        ).fetchall()
-    ]
-
-    result: set[int] = {my_id}
-    children_sup: dict[int, list[int]] = {}
-    for p in all_people:
-        if p.get("supervisor_id"):
-            children_sup.setdefault(int(p["supervisor_id"]), []).append(int(p["id"]))
-    stack = [my_id]
-    while stack:
-        curr = stack.pop()
-        for sub_id in children_sup.get(curr, []):
-            if sub_id not in result:
-                result.add(sub_id)
-                stack.append(sub_id)
-
-    if my_rank <= 5:
-        all_units = [dict(r) for r in conn.execute("SELECT id, parent_id FROM org_units").fetchall()]
-        unit_children: dict[int | None, list[int]] = {}
-        for u in all_units:
-            unit_children.setdefault(u.get("parent_id"), []).append(int(u["id"]))
-
-        if my_rank == 1 and my_unit_id is None:
-            desc_units = {int(u["id"]) for u in all_units}
-        elif my_unit_id is not None:
-            desc_units = set()
-            ustack = [int(my_unit_id)]
-            while ustack:
-                uid = ustack.pop()
-                if uid in desc_units:
-                    continue
-                desc_units.add(uid)
-                for ch in unit_children.get(uid, []):
-                    ustack.append(ch)
-        else:
-            desc_units = set()
-
-        for p in all_people:
-            pid = int(p["id"])
-            prank = int(p["role_rank"])
-            p_unit = p.get("org_unit_id")
-            if prank > my_rank and ((my_rank == 1) or (p_unit is not None and int(p_unit) in desc_units)):
-                result.add(pid)
-
-    return result
 
 
 def get_upper_manager_ids(tagged_person_ids: list[int], conn: Any) -> list[int]:

@@ -36,6 +36,12 @@ const MODULE_CARDS: Array<{ id: FormId; title: string; titleEn: string; desc: st
     desc: 'ثبت اضافه‌کار، مرخصی، جابه‌جایی شیفت، کارکرد ماهانه و چاپ PDF / اکسل',
   },
   {
+    id: 'admin_affairs',
+    title: 'امور اداری و پرونده پرسنلی',
+    titleEn: 'Admin Affairs & HR',
+    desc: 'کارتابل تایید مرخصی و اضافه‌کار، پرونده پرسنلی با پیوست و تنظیمات اداری',
+  },
+  {
     id: 'assets_tree',
     title: 'ساختار درختی دارایی‌ها',
     titleEn: 'Assets Hierarchy Tree',
@@ -51,13 +57,19 @@ const MODULE_CARDS: Array<{ id: FormId; title: string; titleEn: string; desc: st
     id: 'work_orders',
     title: 'دستور کارها و برنامه PM',
     titleEn: 'Work Orders & PM',
-    desc: 'اقدامات پیش‌فرض تجهیزات، زمان‌بندی دوره‌ای و کسر خودکار قطعات',
+    desc: 'اقدامات پیش‌فرض تجهیزات، زمان‌بندی دوره‌ای، درخواست قطعه و خرید',
   },
   {
     id: 'spare_parts',
     title: 'انبار قطعات یدکی',
     titleEn: 'Spare Parts Inventory',
     desc: 'موجودی، نقطه سفارش بحرانی و اتصال به قطعات BOM',
+  },
+  {
+    id: 'storekeeper',
+    title: 'فرم انباردار و کنترل اسناد',
+    titleEn: 'Storekeeper & Docs',
+    desc: 'تحویل قطعات با حواله خروج، درخواست خرید، اسناد شماره‌دار و انبارگردانی',
   },
   {
     id: 'em_logs',
@@ -73,9 +85,9 @@ const MODULE_CARDS: Array<{ id: FormId; title: string; titleEn: string; desc: st
   },
   {
     id: 'personnel_org',
-    title: 'سازمان، پرسنل، شیفت و مرخصی',
+    title: 'سازمان، پرسنل، شیفت و دسترسی‌ها',
     titleEn: 'Organization & Shifts',
-    desc: 'چرخه شیفت، تایید مرخصی و اضافه‌کار، کد بازیابی و دسترسی ریزدانه',
+    desc: 'ساختار زیرمجموعه، تعریف شیفت از صفر، گروه‌های دسترسی و تایید کاربران',
   },
   {
     id: 'integrations',
@@ -207,7 +219,7 @@ export function DashboardView({
         : c.id === 'versions_changelog'
           ? {
               ...c,
-              desc: `نسخه ${d(data?.latest_version?.version ?? '0.0.0.4.3')} · تاریخچه تغییرات و مستندات نسخه‌ها`,
+              desc: `نسخه ${d(data?.latest_version?.version ?? '0.0.0.5')} · تاریخچه تغییرات و مستندات نسخه‌ها`,
             }
           : c,
     ),

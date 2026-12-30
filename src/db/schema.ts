@@ -269,6 +269,21 @@ export const shiftRotationEntries = pgTable(
   ],
 );
 
+export const permissionGroups = pgTable('permission_groups', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull().unique(),
+  description: text('description').default(''),
+  targetRoleId: integer('target_role_id').references(() => orgRoles.id, { onDelete: 'set null' }),
+  permissionsJson: text('permissions_json').notNull().default('{}'),
+  scopeMode: text('scope_mode').notNull().default('subordinate'),
+  scopedOrgUnitIds: text('scoped_org_unit_ids').notNull().default('[]'),
+  scopedAssetIds: text('scoped_asset_ids').notNull().default('[]'),
+  approvalChainJson: text('approval_chain_json').notNull().default('[]'),
+  createdBy: integer('created_by'),
+  createdAt: text('created_at').notNull().default(''),
+  updatedAt: text('updated_at').notNull().default(''),
+});
+
 export const personnel = pgTable(
   'personnel',
   {
@@ -281,9 +296,12 @@ export const personnel = pgTable(
     shiftCodeId: integer('shift_code_id').references(() => shiftCodes.id, { onDelete: 'set null' }),
     orgUnitId: integer('org_unit_id').references(() => orgUnits.id, { onDelete: 'set null' }),
     supervisorId: integer('supervisor_id').references((): AnyPgColumn => personnel.id, { onDelete: 'set null' }),
+    permissionGroupId: integer('permission_group_id').references(() => permissionGroups.id, { onDelete: 'set null' }),
     responsibilities: text('responsibilities').default(''),
     disciplineScope: text('discipline_scope').notNull().default('همه'),
+    scopedOrgUnitIds: text('scoped_org_unit_ids').notNull().default('[]'),
     scopedAssetIds: text('scoped_asset_ids').notNull().default('[]'),
+    approvalChainJson: text('approval_chain_json').notNull().default('[]'),
     hidePartsDetail: integer('hide_parts_detail').notNull().default(0),
     phone: text('phone').default(''),
     username: text('username').unique(),
@@ -303,7 +321,11 @@ export const personnel = pgTable(
     createdAt: text('created_at').notNull().default(''),
     updatedAt: text('updated_at').notNull().default(''),
   },
-  (t) => [index('idx_personnel_role').on(t.roleId), index('idx_personnel_shift').on(t.shiftId)],
+  (t) => [
+    index('idx_personnel_role').on(t.roleId),
+    index('idx_personnel_shift').on(t.shiftId),
+    index('idx_personnel_group').on(t.permissionGroupId),
+  ],
 );
 
 // Granular per-user and per-session CRUD+ permission overrides
@@ -449,6 +471,9 @@ export const notifications = pgTable(
     emLogId: integer('em_log_id').references(() => emLogs.id, { onDelete: 'cascade' }),
     workOrderId: integer('work_order_id').references(() => workOrders.id, { onDelete: 'cascade' }),
     assetNodeId: integer('asset_node_id').references(() => assetsTree.id, { onDelete: 'cascade' }),
+    partRequisitionId: integer('part_requisition_id'),
+    purchaseRequestId: integer('purchase_request_id'),
+    linkForm: text('link_form').default(''),
     title: text('title').notNull(),
     message: text('message').notNull(),
     disciplinesJson: text('disciplines_json').notNull().default('[]'),
@@ -577,6 +602,172 @@ export const apiKeys = pgTable('api_keys', {
   isActive: integer('is_active').notNull().default(1),
   lastUsedAt: text('last_used_at').default(''),
   createdAt: text('created_at').notNull().default(''),
+});
+
+export const personnelDossiers = pgTable('personnel_dossiers', {
+  id: serial('id').primaryKey(),
+  personnelId: integer('personnel_id')
+    .notNull()
+    .unique()
+    .references(() => personnel.id, { onDelete: 'cascade' }),
+  nationalCode: text('national_code').default(''),
+  insuranceNo: text('insurance_no').default(''),
+  contractType: text('contract_type').notNull().default('تمام‌وقت'),
+  hireDate: text('hire_date').default(''),
+  education: text('education').default(''),
+  jobGrade: text('job_grade').default(''),
+  bankAccount: text('bank_account').default(''),
+  emergencyContact: text('emergency_contact').default(''),
+  adminNotes: text('admin_notes').default(''),
+  disciplinaryNotes: text('disciplinary_notes').default(''),
+  updatedBy: integer('updated_by').references(() => personnel.id, { onDelete: 'set null' }),
+  updatedAt: text('updated_at').notNull().default(''),
+});
+
+export const warehouseDocuments = pgTable(
+  'warehouse_documents',
+  {
+    id: serial('id').primaryKey(),
+    docNumber: text('doc_number').notNull().unique(),
+    docType: text('doc_type').notNull().default('adjust'),
+    refType: text('ref_type').default(''),
+    refId: integer('ref_id'),
+    title: text('title').notNull().default(''),
+    notes: text('notes').default(''),
+    createdBy: integer('created_by').references(() => personnel.id, { onDelete: 'set null' }),
+    createdByName: text('created_by_name').default(''),
+    docDate: text('doc_date').notNull().default(''),
+    createdAt: text('created_at').notNull().default(''),
+  },
+  (t) => [index('idx_wh_doc_type').on(t.docType), index('idx_wh_doc_date').on(t.docDate)],
+);
+
+export const warehouseDocumentItems = pgTable(
+  'warehouse_document_items',
+  {
+    id: serial('id').primaryKey(),
+    documentId: integer('document_id')
+      .notNull()
+      .references(() => warehouseDocuments.id, { onDelete: 'cascade' }),
+    sparePartId: integer('spare_part_id')
+      .notNull()
+      .references(() => spareParts.id, { onDelete: 'cascade' }),
+    qtyBefore: doublePrecision('qty_before').notNull().default(0),
+    qtyDelta: doublePrecision('qty_delta').notNull().default(0),
+    qtyAfter: doublePrecision('qty_after').notNull().default(0),
+    unitCost: doublePrecision('unit_cost').notNull().default(0),
+    notes: text('notes').default(''),
+  },
+  (t) => [index('idx_wh_doc_items_doc').on(t.documentId), index('idx_wh_doc_items_part').on(t.sparePartId)],
+);
+
+export const warehouseAudits = pgTable('warehouse_audits', {
+  id: serial('id').primaryKey(),
+  auditNumber: text('audit_number').notNull().unique(),
+  title: text('title').notNull(),
+  status: text('status').notNull().default('submitted'),
+  docNumber: text('doc_number').default(''),
+  notes: text('notes').default(''),
+  conductedBy: integer('conducted_by').references(() => personnel.id, { onDelete: 'set null' }),
+  conductedByName: text('conducted_by_name').default(''),
+  auditedAt: text('audited_at').notNull().default(''),
+  createdAt: text('created_at').notNull().default(''),
+});
+
+export const warehouseAuditItems = pgTable(
+  'warehouse_audit_items',
+  {
+    id: serial('id').primaryKey(),
+    auditId: integer('audit_id')
+      .notNull()
+      .references(() => warehouseAudits.id, { onDelete: 'cascade' }),
+    sparePartId: integer('spare_part_id')
+      .notNull()
+      .references(() => spareParts.id, { onDelete: 'cascade' }),
+    systemQty: doublePrecision('system_qty').notNull().default(0),
+    countedQty: doublePrecision('counted_qty').notNull().default(0),
+    varianceQty: doublePrecision('variance_qty').notNull().default(0),
+    reason: text('reason').default(''),
+  },
+  (t) => [index('idx_wh_audit_items_audit').on(t.auditId)],
+);
+
+export const partRequisitions = pgTable(
+  'part_requisitions',
+  {
+    id: serial('id').primaryKey(),
+    reqNumber: text('req_number').notNull().unique(),
+    workOrderId: integer('work_order_id').references(() => workOrders.id, { onDelete: 'set null' }),
+    emLogId: integer('em_log_id').references(() => emLogs.id, { onDelete: 'set null' }),
+    assetNodeId: integer('asset_node_id')
+      .notNull()
+      .references(() => assetsTree.id, { onDelete: 'cascade' }),
+    sparePartId: integer('spare_part_id')
+      .notNull()
+      .references(() => spareParts.id, { onDelete: 'cascade' }),
+    requestedQty: doublePrecision('requested_qty').notNull().default(1),
+    deliveredQty: doublePrecision('delivered_qty').notNull().default(0),
+    requesterId: integer('requester_id')
+      .notNull()
+      .references(() => personnel.id, { onDelete: 'cascade' }),
+    requesterName: text('requester_name').default(''),
+    priority: text('priority').notNull().default('normal'),
+    notes: text('notes').default(''),
+    status: text('status').notNull().default('pending'),
+    currentStageIndex: integer('current_stage_index').notNull().default(0),
+    approvalStepsJson: text('approval_steps_json').notNull().default('[]'),
+    warehouseDocId: integer('warehouse_doc_id').references(() => warehouseDocuments.id, { onDelete: 'set null' }),
+    deliveredBy: integer('delivered_by').references(() => personnel.id, { onDelete: 'set null' }),
+    deliveredAt: text('delivered_at').default(''),
+    createdAt: text('created_at').notNull().default(''),
+    updatedAt: text('updated_at').notNull().default(''),
+  },
+  (t) => [
+    index('idx_part_req_status').on(t.status),
+    index('idx_part_req_wo').on(t.workOrderId),
+    index('idx_part_req_requester').on(t.requesterId),
+  ],
+);
+
+export const purchaseRequests = pgTable(
+  'purchase_requests',
+  {
+    id: serial('id').primaryKey(),
+    prNumber: text('pr_number').notNull().unique(),
+    sparePartId: integer('spare_part_id').references(() => spareParts.id, { onDelete: 'set null' }),
+    partCode: text('part_code').default(''),
+    partName: text('part_name').notNull(),
+    category: text('category').notNull().default('مکانیکی'),
+    unit: text('unit').notNull().default('عدد'),
+    requestedQty: doublePrecision('requested_qty').notNull().default(1),
+    receivedQty: doublePrecision('received_qty').notNull().default(0),
+    estimatedUnitCost: doublePrecision('estimated_unit_cost').notNull().default(0),
+    vendorName: text('vendor_name').default(''),
+    assetNodeId: integer('asset_node_id').references(() => assetsTree.id, { onDelete: 'set null' }),
+    partRequisitionId: integer('part_requisition_id').references(() => partRequisitions.id, { onDelete: 'set null' }),
+    requesterId: integer('requester_id')
+      .notNull()
+      .references(() => personnel.id, { onDelete: 'cascade' }),
+    requesterName: text('requester_name').default(''),
+    urgency: text('urgency').notNull().default('normal'),
+    justification: text('justification').default(''),
+    status: text('status').notNull().default('pending'),
+    currentStageIndex: integer('current_stage_index').notNull().default(0),
+    approvalStepsJson: text('approval_steps_json').notNull().default('[]'),
+    warehouseDocId: integer('warehouse_doc_id').references(() => warehouseDocuments.id, { onDelete: 'set null' }),
+    receivedBy: integer('received_by').references(() => personnel.id, { onDelete: 'set null' }),
+    receivedAt: text('received_at').default(''),
+    createdAt: text('created_at').notNull().default(''),
+    updatedAt: text('updated_at').notNull().default(''),
+  },
+  (t) => [index('idx_purchase_req_status').on(t.status), index('idx_purchase_req_requester').on(t.requesterId)],
+);
+
+export const systemSettings = pgTable('system_settings', {
+  settingKey: text('setting_key').primaryKey(),
+  settingJson: text('setting_json').notNull().default('{}'),
+  updatedBy: integer('updated_by'),
+  updatedAt: text('updated_at').notNull().default(''),
 });
 
 export const systemVersions = pgTable('system_versions', {

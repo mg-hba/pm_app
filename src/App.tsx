@@ -4,6 +4,7 @@ import { DashboardView } from './components/DashboardView';
 import { FormWindow } from './components/FormWindow';
 import { LoginGate } from './components/LoginGate';
 import { Taskbar } from './components/Taskbar';
+import { AdminAffairsBody } from './components/forms/AdminAffairsBody';
 import { AssetsTreeBody } from './components/forms/AssetsTreeBody';
 import { BomExtractorBody } from './components/forms/BomExtractorBody';
 import { DeveloperBody } from './components/forms/DeveloperBody';
@@ -13,12 +14,14 @@ import { IntegrationsBody } from './components/forms/IntegrationsBody';
 import { InventoryBody } from './components/forms/InventoryBody';
 import { PersonalEventsBody } from './components/forms/PersonalEventsBody';
 import { PersonnelOrgBody } from './components/forms/PersonnelOrgBody';
+import { StorekeeperBody } from './components/forms/StorekeeperBody';
 import { VersionsBody } from './components/forms/VersionsBody';
 import { WorkOrdersBody } from './components/forms/WorkOrdersBody';
 import { WorkReportsBody } from './components/forms/WorkReportsBody';
 import { canUserDo, DEFAULT_PREFS, prefsFromUser, tr, type UserLocalePrefs } from './i18n';
 import type {
   ActionTemplateItem,
+  AdminAffairsSettings,
   ApiKeyItem,
   AppLogEntry,
   AssetLevelDefinition,
@@ -38,14 +41,23 @@ import type {
   NotificationItem,
   OrgRole,
   OrgUnit,
+  OvertimeRecord,
+  PartCategory,
+  PartRequisitionItem,
   PermissionAction,
+  PermissionGroup,
+  PersonnelDossierItem,
   PersonnelMember,
   PmSchedule,
+  PurchaseRequestItem,
   ShiftCodeItem,
   ShiftItem,
   ShiftRosterResponse,
   ShiftTypeItem,
   SparePart,
+  StorekeeperSettings,
+  WarehouseAuditItem,
+  WarehouseDocumentItem,
   WebhookDeliveryItem,
   WebhookItem,
   WindowInstance,
@@ -56,16 +68,18 @@ import type {
 const NAV_ITEMS: Array<{ id: 'main' | FormId; label: string; labelEn: string; short: string }> = [
   { id: 'main', label: 'صفحه اصلی و شاخص‌ها', labelEn: 'Dashboard & KPIs', short: 'داشبورد شخصی و PM' },
   { id: 'personal_events', label: 'رویدادهای پرسنل', labelEn: 'Personal Events', short: 'اضافه‌کار، مرخصی، کارکرد ماهانه' },
+  { id: 'admin_affairs', label: 'امور اداری و پرونده پرسنلی', labelEn: 'Admin Affairs & HR', short: 'تایید مرخصی و اضافه‌کار، پرونده پرسنلی' },
   { id: 'assets_tree', label: 'دارایی‌ها و ساختار درختی', labelEn: 'Assets Tree', short: 'اسپینر سطح، کارگاه و پیوست' },
   { id: 'bom_extractor', label: 'استخراج لیست BOM', labelEn: 'BOM Extractor', short: 'فیلتر آبشاری و اکسل رابطه‌ای' },
-  { id: 'work_orders', label: 'دستور کارها و برنامه PM', labelEn: 'Work Orders & PM', short: 'سرویس و اقدامات پیش‌فرض' },
+  { id: 'work_orders', label: 'دستور کارها و برنامه PM', labelEn: 'Work Orders & PM', short: 'سرویس، درخواست قطعه و خرید' },
   { id: 'spare_parts', label: 'انبار قطعات یدکی', labelEn: 'Spare Parts', short: 'دسته‌بندی و موجودی BOM' },
+  { id: 'storekeeper', label: 'فرم انباردار و کنترل اسناد', labelEn: 'Storekeeper & Docs', short: 'حواله خروج، رسید خرید و انبارگردانی' },
   { id: 'em_logs', label: 'خرابی‌های اضطراری (EM)', labelEn: 'Breakdowns (EM)', short: 'تگ چندتخصصی و ضدتکرار' },
   { id: 'work_reports', label: 'گزارش کار و اعلان‌ها', labelEn: 'Work Reports', short: 'کارنامه، پایان توقف و ارجاعات' },
-  { id: 'personnel_org', label: 'سازمان، پرسنل، شیفت و مرخصی', labelEn: 'Org, Shifts & RBAC', short: 'جایگزین شیفت و دسترسی ریزدانه' },
+  { id: 'personnel_org', label: 'سازمان، پرسنل و شیفت‌ها', labelEn: 'Org, Shifts & RBAC', short: 'شیفت از صفر و دسترسی‌های گروهی' },
   { id: 'integrations', label: 'یکپارچه‌سازی، فیلد سفارشی و وب‌هوک', labelEn: 'Integrations & Webhooks', short: 'فیلد پویا، HMAC و کلید API' },
   { id: 'guide', label: 'راهنما', labelEn: 'User Guide', short: 'آموزش بخش به بخش' },
-  { id: 'versions_changelog', label: 'تغییرات و نسخه‌ها', labelEn: 'Versions', short: 'نسخه 0.0.0.4.3 و مستندات' },
+  { id: 'versions_changelog', label: 'تغییرات و نسخه‌ها', labelEn: 'Versions', short: 'نسخه 0.0.0.5 و مستندات' },
   { id: 'developer', label: 'فرم ویژه توسعه‌دهنده', labelEn: 'Developer Console', short: 'لاگ کد، PostgreSQL و ۵ فرمت' },
 ];
 
@@ -460,7 +474,7 @@ export default function App() {
   }
 
   const visibleWindows = windows.filter((w) => !w.minimized);
-  const currentVersion = dashboard?.latest_version?.version ?? '0.0.0.4.3';
+  const currentVersion = dashboard?.latest_version?.version ?? '0.0.0.5';
   const unreadNotifCount = dashboard?.kpis?.unread_notifications ?? 0;
   const effectiveCanApprove =
     canApproveUsers || canUserDo(currentUser, 'personnel_org', 'approve');
@@ -550,10 +564,16 @@ export default function App() {
             assetsTree={(body.assets_tree as AssetNode[]) ?? []}
             personnel={(body.personnel as PersonnelMember[]) ?? []}
             spareParts={body.spare_parts as SparePart[]}
+            emLogs={(body.em_logs as EmLog[]) ?? []}
+            initialPartRequisitions={(body.part_requisitions as PartRequisitionItem[]) ?? []}
+            initialPurchaseRequests={(body.purchase_requests as PurchaseRequestItem[]) ?? []}
             currentUser={currentUser}
             prefillAssetId={body.prefill_asset_id as number | string | null}
+            prefillWorkOrderId={body.prefill_work_order_id as number | string | null}
+            prefillEmLogId={body.prefill_em_log_id as number | string | null}
             hidePartsDetail={Boolean(body.hide_parts_detail)}
             prefs={prefs}
+            onOpenRelatedForm={openFormWindow}
             onRegisterSave={registerSave}
             onRegisterCancel={registerCancel}
             onNotifySaved={notifySaved}
@@ -577,6 +597,41 @@ export default function App() {
             onDataMutated={onDataMutated}
           />
         );
+      case 'storekeeper':
+        return (
+          <StorekeeperBody
+            initialParts={(body.parts as SparePart[]) ?? []}
+            partCategories={(body.part_categories as PartCategory[]) ?? []}
+            assets={(body.assets as AssetNode[]) ?? []}
+            initialPartRequisitions={(body.part_requisitions as PartRequisitionItem[]) ?? []}
+            initialPurchaseRequests={(body.purchase_requests as PurchaseRequestItem[]) ?? []}
+            initialDocuments={(body.warehouse_documents as WarehouseDocumentItem[]) ?? []}
+            initialAudits={(body.warehouse_audits as WarehouseAuditItem[]) ?? []}
+            initialSettings={
+              (body.storekeeper_settings as StorekeeperSettings) ?? {
+                allow_negative_stock: false,
+                auto_create_purchase_on_shortage: true,
+                require_doc_notes: false,
+                doc_prefix_in: 'WH-IN',
+                doc_prefix_out: 'WH-OUT',
+                doc_prefix_adj: 'WH-ADJ',
+                doc_prefix_aud: 'WH-AUD',
+                default_part_approval_chain: [],
+                default_purchase_approval_chain: [],
+              }
+            }
+            personnel={(body.personnel as PersonnelMember[]) ?? []}
+            initialTab={(win.params?.tab as string) ?? (body.initial_tab as string) ?? 'requisitions'}
+            currentUser={currentUser}
+            prefs={prefs}
+            onOpenRelatedForm={openFormWindow}
+            onRegisterSave={registerSave}
+            onRegisterCancel={registerCancel}
+            onNotifySaved={notifySaved}
+            onNotifyError={notifyError}
+            onDataMutated={onDataMutated}
+          />
+        );
       case 'em_logs':
         return (
           <EmLogsBody
@@ -592,6 +647,7 @@ export default function App() {
             hidePartsDetail={Boolean(body.hide_parts_detail)}
             prefillAssetId={body.prefill_asset_id as number | string | null}
             prefs={prefs}
+            onOpenRelatedForm={openFormWindow}
             onRegisterSave={registerSave}
             onRegisterCancel={registerCancel}
             onNotifySaved={notifySaved}
@@ -614,8 +670,9 @@ export default function App() {
             currentUser={currentUser}
             disciplines={(body.disciplines as string[]) ?? undefined}
             hidePartsDetail={Boolean(body.hide_parts_detail)}
-            initialTab={(body.initial_tab as string) ?? 'reports'}
+            initialTab={(win.params?.tab as string) ?? (body.initial_tab as string) ?? 'reports'}
             prefs={prefs}
+            onOpenRelatedForm={openFormWindow}
             onRegisterSave={registerSave}
             onRegisterCancel={registerCancel}
             onNotifySaved={notifySaved}
@@ -643,6 +700,35 @@ export default function App() {
             onDataMutated={onDataMutated}
           />
         );
+      case 'admin_affairs':
+        return (
+          <AdminAffairsBody
+            initialDossiers={(body.dossiers as PersonnelDossierItem[]) ?? []}
+            personnel={(body.personnel as PersonnelMember[]) ?? []}
+            initialLeaveSwaps={(body.leave_swaps as LeaveSwapItem[]) ?? []}
+            initialOvertimeItems={(body.overtime_items as OvertimeRecord[]) ?? []}
+            initialAttachments={(body.attachments as AttachmentItem[]) ?? []}
+            initialSettings={
+              (body.admin_affairs_settings as AdminAffairsSettings) ?? {
+                default_daily_work_hours: 8,
+                monthly_overtime_cap_hours: 120,
+                require_supervisor_before_hr: false,
+                require_replacement_for_swap: true,
+                auto_archive_rejected_days: 90,
+                allowed_dossier_attachments: ['pdf', 'jpg', 'png', 'docx'],
+                hr_notes: '',
+              }
+            }
+            initialTab={(win.params?.tab as string) ?? (body.initial_tab as string) ?? 'approvals'}
+            currentUser={currentUser}
+            prefs={prefs}
+            onRegisterSave={registerSave}
+            onRegisterCancel={registerCancel}
+            onNotifySaved={notifySaved}
+            onNotifyError={notifyError}
+            onDataMutated={onDataMutated}
+          />
+        );
       case 'personnel_org':
         return (
           <PersonnelOrgBody
@@ -654,7 +740,7 @@ export default function App() {
             disciplines={(body.disciplines as string[]) ?? undefined}
             initialPersonnel={(body.personnel as PersonnelMember[]) ?? []}
             initialPendingApprovals={(body.pending_approvals as PersonnelMember[]) ?? []}
-            initialLeaveSwaps={(body.leave_swaps as LeaveSwapItem[]) ?? []}
+            initialPermissionGroups={(body.permission_groups as PermissionGroup[]) ?? []}
             initialResponsibilities={(body.responsibilities as AssetResponsibility[]) ?? []}
             initialOrgUnitsTree={(body.org_units_tree as OrgUnit[]) ?? []}
             initialOrgUnitsFlat={(body.org_units_flat as OrgUnit[]) ?? []}

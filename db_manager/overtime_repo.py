@@ -246,11 +246,18 @@ class OvertimeRepository:
             pid = int(row["personnel_id"])
 
         if actor_user:
+            from .scope_helper import can_manage_person, user_can
+
             is_top_approver = PersonnelRepository.can_approve_users(actor_user)
             actor_id = int(actor_user["id"])
+            has_approve_perm = user_can(actor_user, "admin_affairs", "approve") or user_can(
+                actor_user, "personnel_org", "approve"
+            )
             if not is_top_approver:
+                with get_connection() as conn:
+                    scoped_ok = has_approve_perm and can_manage_person(actor_user, pid, conn)
                 sub_ids = PersonnelRepository.get_subordinate_ids(actor_id)
-                if pid not in sub_ids or pid == actor_id:
+                if (not scoped_ok and pid not in sub_ids) or (pid == actor_id and not actor_user.get("is_developer")):
                     raise PermissionError("فقط سرپرست بالادستی یا مدیر مجاز می‌تواند درخواست اضافه‌کار را تایید یا رد کند.")
 
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
