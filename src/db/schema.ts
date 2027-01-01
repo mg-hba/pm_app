@@ -136,6 +136,7 @@ export const workOrders = pgTable(
   {
     id: serial('id').primaryKey(),
     woNumber: text('wo_number').notNull().unique(),
+    docNumber: text('doc_number').default(''),
     assetNodeId: integer('asset_node_id')
       .notNull()
       .references(() => assetsTree.id, { onDelete: 'cascade' }),
@@ -149,22 +150,36 @@ export const workOrders = pgTable(
     status: text('status').notNull().default('open'),
     assignedTo: text('assigned_to').default(''),
     assignedPersonnelIds: text('assigned_personnel_ids').notNull().default('[]'),
+    createdBy: integer('created_by'),
+    createdByName: text('created_by_name').default(''),
+    resolvedBy: integer('resolved_by'),
+    resolvedByName: text('resolved_by_name').default(''),
     dueDate: text('due_date').notNull(),
     completedAt: text('completed_at'),
     actualWorkHours: doublePrecision('actual_work_hours').notNull().default(0),
     consumedParts: text('consumed_parts').notNull().default('[]'),
     selectedActions: text('selected_actions').notNull().default('[]'),
     customFields: text('custom_fields').notNull().default('{}'),
+    isArchived: integer('is_archived').notNull().default(0),
+    closureStatus: text('closure_status').notNull().default('active'),
+    closureStageIndex: integer('closure_stage_index').notNull().default(0),
+    closureStepsJson: text('closure_steps_json').notNull().default('[]'),
+    progressNotesJson: text('progress_notes_json').notNull().default('[]'),
     createdAt: text('created_at').notNull().default(''),
     updatedAt: text('updated_at').notNull().default(''),
   },
-  (t) => [index('idx_wo_asset').on(t.assetNodeId), index('idx_wo_status').on(t.status)],
+  (t) => [
+    index('idx_wo_asset').on(t.assetNodeId),
+    index('idx_wo_status').on(t.status),
+    index('idx_wo_archived').on(t.isArchived),
+  ],
 );
 
 export const emLogs = pgTable(
   'em_logs',
   {
     id: serial('id').primaryKey(),
+    docNumber: text('doc_number').default(''),
     assetNodeId: integer('asset_node_id')
       .notNull()
       .references(() => assetsTree.id, { onDelete: 'cascade' }),
@@ -181,13 +196,21 @@ export const emLogs = pgTable(
     downtimeMinutes: integer('downtime_minutes').notNull().default(0),
     workHours: doublePrecision('work_hours').notNull().default(0),
     reportedBy: text('reported_by').default(''),
+    createdBy: integer('created_by'),
+    createdByName: text('created_by_name').default(''),
     resolvedById: integer('resolved_by_id'),
     resolvedByName: text('resolved_by_name').default(''),
     customFields: text('custom_fields').notNull().default('{}'),
+    isArchived: integer('is_archived').notNull().default(0),
+    closureStatus: text('closure_status').notNull().default('active'),
+    closureStageIndex: integer('closure_stage_index').notNull().default(0),
+    closureStepsJson: text('closure_steps_json').notNull().default('[]'),
+    progressNotesJson: text('progress_notes_json').notNull().default('[]'),
     createdAt: text('created_at').notNull().default(''),
   },
   (t) => [
     index('idx_em_asset').on(t.assetNodeId),
+    index('idx_em_archived').on(t.isArchived),
     uniqueIndex('uq_em_asset_started_title').on(t.assetNodeId, t.startedAt, t.title),
   ],
 );
@@ -779,3 +802,52 @@ export const systemVersions = pgTable('system_versions', {
   changesJson: text('changes_json').notNull(),
   docFilename: text('doc_filename').notNull(),
 });
+
+export const documentEditHistory = pgTable(
+  'document_edit_history',
+  {
+    id: serial('id').primaryKey(),
+    entityType: text('entity_type').notNull(),
+    entityId: integer('entity_id').notNull(),
+    docNumber: text('doc_number').default(''),
+    editedBy: integer('edited_by').references(() => personnel.id, { onDelete: 'set null' }),
+    editedByName: text('edited_by_name').default(''),
+    editorRole: text('editor_role').default(''),
+    channel: text('channel').notNull().default('form_edit'),
+    summary: text('summary').default(''),
+    changesJson: text('changes_json').notNull().default('[]'),
+    editedAt: text('edited_at').notNull().default(''),
+  },
+  (t) => [index('idx_edit_hist_entity').on(t.entityType, t.entityId)],
+);
+
+export const archiveRecords = pgTable(
+  'archive_records',
+  {
+    id: serial('id').primaryKey(),
+    category: text('category').notNull(),
+    actionType: text('action_type').notNull().default('create'),
+    entityType: text('entity_type').notNull(),
+    entityId: integer('entity_id'),
+    docNumber: text('doc_number').default(''),
+    title: text('title').notNull(),
+    summary: text('summary').default(''),
+    actorId: integer('actor_id').references(() => personnel.id, { onDelete: 'set null' }),
+    actorName: text('actor_name').default(''),
+    actorRole: text('actor_role').default(''),
+    channel: text('channel').notNull().default('form'),
+    orgUnitId: integer('org_unit_id').references(() => orgUnits.id, { onDelete: 'set null' }),
+    assetNodeId: integer('asset_node_id').references(() => assetsTree.id, { onDelete: 'set null' }),
+    discipline: text('discipline').default(''),
+    detailsJson: text('details_json').notNull().default('{}'),
+    eventDate: text('event_date').notNull().default(''),
+    createdAt: text('created_at').notNull().default(''),
+  },
+  (t) => [
+    index('idx_arch_cat').on(t.category),
+    index('idx_arch_entity').on(t.entityType, t.entityId),
+    index('idx_arch_unit').on(t.orgUnitId),
+    index('idx_arch_asset').on(t.assetNodeId),
+    index('idx_arch_date').on(t.eventDate),
+  ],
+);

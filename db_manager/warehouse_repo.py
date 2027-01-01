@@ -10,6 +10,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
+from .archive_repo import ArchiveRepository
 from .connection import get_connection
 from .forensic_logger import log_event
 from .jalali_util import iso_to_jalali_str, normalize_to_iso_date, today_jalali_ymd
@@ -89,6 +90,23 @@ def _parse_json_dict(raw: Any) -> dict[str, Any]:
         return {}
 
 
+def _build_asset_paths(conn: Any) -> dict[int, str]:
+    rows = conn.execute("SELECT id, parent_id, name, code FROM assets_tree").fetchall()
+    by_id = {int(r["id"]): dict(r) for r in rows}
+    paths: dict[int, str] = {}
+    for aid in by_id:
+        parts: list[str] = []
+        curr = by_id.get(aid)
+        guard = 0
+        while curr is not None and guard < 20:
+            parts.append(f"{curr.get('name') or ''} {curr.get('code') or ''}".strip())
+            pid = curr.get("parent_id")
+            curr = by_id.get(int(pid)) if pid else None
+            guard += 1
+        paths[aid] = " / ".join(reversed(parts))
+    return paths
+
+
 class WarehouseRepository:
     """Manages Storekeeper settings, numbered stock ledger documents, physical audits, part requisitions, and purchase requests."""
 
@@ -160,33 +178,45 @@ class WarehouseRepository:
         search: str = "",
         limit: int = 150,
         user: dict[str, Any] | None = None,
+        part_code: str = "",
+        part_name: str = "",
+        org_unit: str = "",
+        asset_query: str = "",
     ) -> list[dict[str, Any]]:
         with get_connection() as conn:
-            sql = "SELECT * FROM warehouse_documents"
+            sql = """
+                SELECT wd.*, ou.name AS org_unit_name
+                FROM warehouse_documents wd
+                LEFT JOIN personnel cp ON cp.id = wd.created_by
+                LEFT JOIN org_units ou ON ou.id = cp.org_unit_id
+            """
             params: list[Any] = []
             clauses: list[str] = []
             if doc_type and doc_type != "all":
-                clauses.append("doc_type = ?")
+                clauses.append("wd.doc_type = ?")
                 params.append(doc_type)
             if search.strip():
                 q = f"%{search.strip().lower()}%"
-                clauses.append("(LOWER(doc_number) LIKE ? OR LOWER(title) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(created_by_name) LIKE ?)")
+                clauses.append("(LOWER(wd.doc_number) LIKE ? OR LOWER(wd.title) LIKE ? OR LOWER(wd.notes) LIKE ? OR LOWER(wd.created_by_name) LIKE ?)")
                 params.extend([q, q, q, q])
             if clauses:
                 sql += " WHERE " + " AND ".join(clauses)
-            sql += " ORDER BY id DESC LIMIT ?"
+            sql += " ORDER BY wd.id DESC LIMIT ?"
             params.append(max(1, min(int(limit), 500)))
             docs = [dict(r) for r in conn.execute(sql, params).fetchall()]
             if not docs:
                 return []
 
+            asset_paths = _build_asset_paths(conn)
             doc_ids = [int(d["id"]) for d in docs]
             ph = ",".join("?" for _ in doc_ids)
             item_rows = conn.execute(
                 f"""
-                SELECT wdi.*, sp.part_code, sp.name AS part_name, sp.unit, sp.category
+                SELECT wdi.*, sp.part_code, sp.name AS part_name, sp.unit, sp.category, sp.asset_node_id,
+                       a.name AS asset_name, a.code AS asset_code
                 FROM warehouse_document_items wdi
                 JOIN spare_parts sp ON sp.id = wdi.spare_part_id
+                LEFT JOIN assets_tree a ON a.id = sp.asset_node_id
                 WHERE wdi.document_id IN ({ph})
                 ORDER BY wdi.id ASC
                 """,
@@ -194,12 +224,37 @@ class WarehouseRepository:
             ).fetchall()
             by_doc: dict[int, list[dict[str, Any]]] = {}
             for ir in item_rows:
-                by_doc.setdefault(int(ir["document_id"]), []).append(dict(ir))
+                it_d = dict(ir)
+                it_d["asset_path"] = asset_paths.get(int(it_d["asset_node_id"]), "") if it_d.get("asset_node_id") else ""
+                by_doc.setdefault(int(it_d["document_id"]), []).append(it_d)
 
+            f_pcode = part_code.strip().lower()
+            f_pname = part_name.strip().lower()
+            f_unit = org_unit.strip().lower()
+            f_asset = asset_query.strip().lower()
+
+            filtered: list[dict[str, Any]] = []
             for d in docs:
-                d["items"] = by_doc.get(int(d["id"]), [])
+                items = by_doc.get(int(d["id"]), [])
+                d["items"] = items
                 d["doc_date_jalali"] = iso_to_jalali_str(d.get("doc_date"), with_time=True)
-            return docs
+
+                if f_pcode and not any(f_pcode in str(it.get("part_code") or "").lower() for it in items):
+                    continue
+                if f_pname and not any(f_pname in str(it.get("part_name") or "").lower() for it in items):
+                    continue
+                if f_unit:
+                    unit_hay = f"{d.get('org_unit_name') or ''} {' '.join(str(it.get('asset_path') or '') for it in items)}".lower()
+                    if f_unit not in unit_hay:
+                        continue
+                if f_asset:
+                    asset_hay = " ".join(
+                        f"{it.get('asset_name') or ''} {it.get('asset_code') or ''} {it.get('asset_path') or ''}" for it in items
+                    ).lower()
+                    if f_asset not in asset_hay:
+                        continue
+                filtered.append(d)
+            return filtered
 
     @classmethod
     def _create_document_in_conn(
@@ -220,6 +275,7 @@ class WarehouseRepository:
         reference_id: int | None = None,
         reference_code: str = "",
         user: dict[str, Any] | None = None,
+        record_to_archive: bool = True,
     ) -> dict[str, Any]:
         items = items or []
         if not items:
@@ -314,6 +370,29 @@ class WarehouseRepository:
         out = dict(row)
         out["doc_date_jalali"] = iso_to_jalali_str(out.get("doc_date"), with_time=True)
         out["items"] = saved_items
+        if record_to_archive:
+            first_item = saved_items[0] if saved_items else {}
+            ArchiveRepository.record_archive(
+                conn,
+                category="warehouse_parts",
+                action_type="stock_doc",
+                entity_type="warehouse_document",
+                entity_id=doc_id,
+                doc_number=doc_number,
+                title=eff_title,
+                summary=f"سند انبار {doc_number} شامل {len(saved_items)} قلم کالا ({first_item.get('part_name') or ''})",
+                actor_user=actor_user,
+                channel="storekeeper_doc",
+                details={
+                    "doc_type": doc_type_norm,
+                    "items_count": len(saved_items),
+                    "part_code": first_item.get("part_code", ""),
+                    "part_name": first_item.get("part_name", ""),
+                    "items": saved_items[:10],
+                    "notes": notes,
+                },
+                event_date=iso_date,
+            )
         return out
 
     @classmethod
@@ -500,6 +579,7 @@ class WarehouseRepository:
                     ref_type="warehouse_audit",
                     ref_id=audit_id,
                     doc_date=audited_at,
+                    record_to_archive=False,
                 )
                 doc_number = str(doc["doc_number"])
                 conn.execute("UPDATE warehouse_audits SET doc_number = ? WHERE id = ?", (doc_number, audit_id))
@@ -509,6 +589,26 @@ class WarehouseRepository:
             out["audited_at_jalali"] = iso_to_jalali_str(out.get("audited_at"), with_time=True)
             out["items"] = saved_items
             out["variance_count"] = sum(1 for x in saved_items if abs(float(x["variance_qty"])) > 1e-6)
+            ArchiveRepository.record_archive(
+                conn,
+                category="warehouse_parts",
+                action_type="audit",
+                entity_type="warehouse_audit",
+                entity_id=audit_id,
+                doc_number=audit_number,
+                title=title,
+                summary=f"انبارگردانی {audit_number} ({len(saved_items)} قلم، {out['variance_count']} مغایرت)" + (f" - سند تعدیل: {doc_number}" if doc_number else ""),
+                actor_user=actor_user,
+                channel="warehouse_audit",
+                details={
+                    "audit_number": audit_number,
+                    "doc_number": doc_number,
+                    "items_count": len(saved_items),
+                    "variance_count": out["variance_count"],
+                    "notes": notes,
+                },
+                event_date=audited_at,
+            )
         log_event("INFO", "warehouse", f"Created audit {audit_number} doc={doc_number or '-'}", user_id=actor_user.get("id") if actor_user else None)
         return out
 
@@ -704,6 +804,10 @@ class WarehouseRepository:
         work_order_id: int | None = None,
         status: str = "",
         for_storekeeper: bool = False,
+        part_code: str = "",
+        part_name: str = "",
+        org_unit: str = "",
+        asset_query: str = "",
     ) -> list[dict[str, Any]]:
         eff_status = (status or status_filter or "all").strip()
         with get_connection() as conn:
@@ -713,12 +817,16 @@ class WarehouseRepository:
                        a.name AS asset_name, a.code AS asset_code,
                        wo.wo_number, wo.title AS wo_title,
                        wd.doc_number AS warehouse_doc_number,
+                       req_p.org_unit_id AS org_unit_id,
+                       ou.name AS org_unit_name,
                        (deliv.first_name || ' ' || deliv.last_name) AS delivered_by_name
                 FROM part_requisitions pr
                 JOIN spare_parts sp ON sp.id = pr.spare_part_id
                 JOIN assets_tree a ON a.id = pr.asset_node_id
                 LEFT JOIN work_orders wo ON wo.id = pr.work_order_id
                 LEFT JOIN warehouse_documents wd ON wd.id = pr.warehouse_doc_id
+                LEFT JOIN personnel req_p ON req_p.id = pr.requester_id
+                LEFT JOIN org_units ou ON ou.id = req_p.org_unit_id
                 LEFT JOIN personnel deliv ON deliv.id = pr.delivered_by
             """
             clauses: list[str] = []
@@ -734,11 +842,17 @@ class WarehouseRepository:
             sql += " ORDER BY CASE pr.status WHEN 'ready_for_store' THEN 0 WHEN 'pending' THEN 1 WHEN 'in_approval' THEN 2 ELSE 3 END, pr.id DESC"
             rows = conn.execute(sql, params).fetchall()
 
+            asset_paths = _build_asset_paths(conn)
             uid = int(user["id"]) if user and user.get("id") else None
             unrestricted = is_unrestricted_user(user)
             is_store = bool(user and (user_can(user, "storekeeper", "view") or user_can(user, "storekeeper", "approve")))
             can_deliver = bool(user and (unrestricted or user_can(user, "storekeeper", "approve") or user_can(user, "storekeeper", "edit")))
             allowed_assets = get_allowed_asset_subtree_ids(user, conn) if (user and not unrestricted and not is_store) else None
+
+            f_pcode = part_code.strip().lower()
+            f_pname = part_name.strip().lower()
+            f_unit = org_unit.strip().lower()
+            f_asset = asset_query.strip().lower()
 
             out: list[dict[str, Any]] = []
             for r in rows:
@@ -757,6 +871,17 @@ class WarehouseRepository:
                 if user and not unrestricted and not is_store and not is_requester and not is_any_approver:
                     if allowed_assets is not None and int(d["asset_node_id"]) not in allowed_assets:
                         continue
+
+                apath = asset_paths.get(int(d["asset_node_id"]), "")
+                d["asset_path"] = apath
+                if f_pcode and f_pcode not in str(d.get("part_code") or "").lower():
+                    continue
+                if f_pname and f_pname not in str(d.get("part_name") or "").lower():
+                    continue
+                if f_unit and f_unit not in f"{d.get('org_unit_name') or ''} {apath}".lower():
+                    continue
+                if f_asset and f_asset not in f"{d.get('asset_name') or ''} {d.get('asset_code') or ''} {apath} {d.get('wo_number') or ''} {d.get('wo_title') or ''}".lower():
+                    continue
 
                 d["can_approve_current_stage"] = bool(
                     d["status"] in ("pending", "in_approval") and active_step and (unrestricted or is_stage_approver)
@@ -848,6 +973,27 @@ class WarehouseRepository:
                     asset_node_id=asset_node_id,
                     role_tag="storekeeper",
                 )
+
+            ArchiveRepository.record_archive(
+                conn,
+                category="warehouse_parts",
+                action_type="created",
+                entity_type="part_requisition",
+                entity_id=req_id,
+                doc_number=req_number,
+                title=f"درخواست قطعه {prow['name']} ({qty})",
+                summary=f"{requester_name} درخواست قطعه «{prow['name']}» به تعداد {qty} برای تجهیز «{arow['name']}» ثبت کرد.",
+                actor_user=actor_user,
+                channel="form_create",
+                asset_node_id=asset_node_id,
+                details={
+                    "part_code": prow["part_code"],
+                    "part_name": prow["name"],
+                    "requested_qty": qty,
+                    "requester_id": requester_id,
+                    "work_order_id": work_order_id,
+                },
+            )
 
         log_event("INFO", "warehouse", f"Created part requisition {req_number} part={spare_part_id} qty={qty}", user_id=requester_id)
         for item in cls.list_part_requisitions(actor_user):
@@ -955,6 +1101,28 @@ class WarehouseRepository:
                 """,
                 (new_status, next_idx, json.dumps(steps, ensure_ascii=False), int(req_id)),
             )
+            ArchiveRepository.record_archive(
+                conn,
+                category="warehouse_parts",
+                action_type="reviewed",
+                entity_type="part_requisition",
+                entity_id=int(req_id),
+                doc_number=str(row["req_number"]),
+                title=f"بررسی درخواست قطعه {row['req_number']} ({step['stage_title']})",
+                summary=f"{'تایید' if dec == 'approve' else 'رد'} درخواست قطعه «{pname}» توسط {actor_name}",
+                actor_user=actor_user,
+                channel="admin_review",
+                asset_node_id=row["asset_node_id"],
+                details={
+                    "part_code": prow["part_code"] if prow else "",
+                    "part_name": pname,
+                    "decision": dec,
+                    "stage_title": step["stage_title"],
+                    "new_status": new_status,
+                    "requester_id": row["requester_id"],
+                    "notes": notes,
+                },
+            )
 
         for item in cls.list_part_requisitions(actor_user):
             if int(item["id"]) == int(req_id):
@@ -1017,6 +1185,7 @@ class WarehouseRepository:
                 notes=str(payload.get("notes") or ""),
                 ref_type="part_requisition",
                 ref_id=int(req_id),
+                record_to_archive=False,
             )
 
             now_str = _now_iso()
@@ -1081,6 +1250,26 @@ class WarehouseRepository:
                 asset_node_id=row["asset_node_id"],
                 role_tag="requester",
             )
+            ArchiveRepository.record_archive(
+                conn,
+                category="warehouse_parts",
+                action_type="delivered",
+                entity_type="part_requisition",
+                entity_id=int(req_id),
+                doc_number=str(row["req_number"]),
+                title=f"تحویل قطعه {part_row['name']} ({qty_to_deliver})",
+                summary=f"تحویل {qty_to_deliver} عدد «{part_row['name']}» بابت {row['req_number']} با حواله {doc['doc_number']}",
+                actor_user=actor_user,
+                channel="storekeeper_doc",
+                asset_node_id=row["asset_node_id"],
+                details={
+                    "part_code": part_row["part_code"],
+                    "part_name": part_row["name"],
+                    "delivered_qty": qty_to_deliver,
+                    "warehouse_doc_number": doc["doc_number"],
+                    "requester_id": row["requester_id"],
+                },
+            )
 
         log_event(
             "INFO",
@@ -1101,6 +1290,10 @@ class WarehouseRepository:
         status_filter: str = "all",
         status: str = "",
         for_storekeeper: bool = False,
+        part_code: str = "",
+        part_name: str = "",
+        org_unit: str = "",
+        asset_query: str = "",
     ) -> list[dict[str, Any]]:
         eff_status = (status or status_filter or "all").strip()
         with get_connection() as conn:
@@ -1108,10 +1301,14 @@ class WarehouseRepository:
                 SELECT pu.*,
                        wd.doc_number AS warehouse_doc_number,
                        a.name AS asset_name, a.code AS asset_code,
+                       req_p.org_unit_id AS org_unit_id,
+                       ou.name AS org_unit_name,
                        (recv.first_name || ' ' || recv.last_name) AS received_by_name
                 FROM purchase_requests pu
                 LEFT JOIN warehouse_documents wd ON wd.id = pu.warehouse_doc_id
                 LEFT JOIN assets_tree a ON a.id = pu.asset_node_id
+                LEFT JOIN personnel req_p ON req_p.id = pu.requester_id
+                LEFT JOIN org_units ou ON ou.id = req_p.org_unit_id
                 LEFT JOIN personnel recv ON recv.id = pu.received_by
             """
             params: list[Any] = []
@@ -1121,10 +1318,16 @@ class WarehouseRepository:
             sql += " ORDER BY CASE pu.status WHEN 'ready_for_receive' THEN 0 WHEN 'pending' THEN 1 WHEN 'in_approval' THEN 2 ELSE 3 END, pu.id DESC"
             rows = conn.execute(sql, params).fetchall()
 
+            asset_paths = _build_asset_paths(conn)
             uid = int(user["id"]) if user and user.get("id") else None
             unrestricted = is_unrestricted_user(user)
             is_store = bool(user and (user_can(user, "storekeeper", "view") or user_can(user, "storekeeper", "approve")))
             can_receive = bool(user and (unrestricted or user_can(user, "storekeeper", "approve") or user_can(user, "storekeeper", "create")))
+
+            f_pcode = part_code.strip().lower()
+            f_pname = part_name.strip().lower()
+            f_unit = org_unit.strip().lower()
+            f_asset = asset_query.strip().lower()
 
             out: list[dict[str, Any]] = []
             for r in rows:
@@ -1143,6 +1346,17 @@ class WarehouseRepository:
                 if user and not unrestricted and not is_store and not is_requester and not is_any_approver:
                     if not user_can(user, "spare_parts", "view"):
                         continue
+
+                apath = asset_paths.get(int(d["asset_node_id"]), "") if d.get("asset_node_id") else ""
+                d["asset_path"] = apath
+                if f_pcode and f_pcode not in str(d.get("part_code") or "").lower():
+                    continue
+                if f_pname and f_pname not in str(d.get("part_name") or "").lower():
+                    continue
+                if f_unit and f_unit not in f"{d.get('org_unit_name') or ''} {apath}".lower():
+                    continue
+                if f_asset and f_asset not in f"{d.get('asset_name') or ''} {d.get('asset_code') or ''} {apath}".lower():
+                    continue
 
                 d["can_approve_current_stage"] = bool(
                     d["status"] in ("pending", "in_approval") and active_step and (unrestricted or is_stage_approver)
@@ -1242,6 +1456,26 @@ class WarehouseRepository:
                     role_tag="storekeeper",
                 )
 
+            ArchiveRepository.record_archive(
+                conn,
+                category="purchase",
+                action_type="created",
+                entity_type="purchase_request",
+                entity_id=pr_id,
+                doc_number=pr_number,
+                title=f"درخواست خرید {part_name} ({qty} {unit})",
+                summary=f"{requester_name} درخواست خرید «{part_name}» به تعداد {qty} ثبت کرد.",
+                actor_user=actor_user,
+                channel="form_create",
+                asset_node_id=int(payload["asset_node_id"]) if payload.get("asset_node_id") else None,
+                details={
+                    "part_code": part_code,
+                    "part_name": part_name,
+                    "requested_qty": qty,
+                    "requester_id": requester_id,
+                },
+            )
+
         log_event("INFO", "warehouse", f"Created purchase request {pr_number} item={part_name} qty={qty}", user_id=int(actor_user["id"]))
         for item in cls.list_purchase_requests(actor_user):
             if int(item["id"]) == pr_id:
@@ -1339,6 +1573,28 @@ class WarehouseRepository:
                 """,
                 (new_status, next_idx, json.dumps(steps, ensure_ascii=False), int(pr_id)),
             )
+            ArchiveRepository.record_archive(
+                conn,
+                category="purchase",
+                action_type="reviewed",
+                entity_type="purchase_request",
+                entity_id=int(pr_id),
+                doc_number=str(row["pr_number"]),
+                title=f"بررسی درخواست خرید {row['pr_number']} ({step['stage_title']})",
+                summary=f"{'تایید' if dec == 'approve' else 'رد'} درخواست خرید «{row['part_name']}» توسط {actor_name}",
+                actor_user=actor_user,
+                channel="admin_review",
+                asset_node_id=row["asset_node_id"],
+                details={
+                    "part_code": row["part_code"],
+                    "part_name": row["part_name"],
+                    "decision": dec,
+                    "stage_title": step["stage_title"],
+                    "new_status": new_status,
+                    "requester_id": row["requester_id"],
+                    "notes": notes,
+                },
+            )
 
         for item in cls.list_purchase_requests(actor_user):
             if int(item["id"]) == int(pr_id):
@@ -1432,6 +1688,7 @@ class WarehouseRepository:
                 notes=str(payload.get("notes") or ""),
                 ref_type="purchase_request",
                 ref_id=int(pr_id),
+                record_to_archive=False,
             )
 
             now_str = _now_iso()
@@ -1458,6 +1715,26 @@ class WarehouseRepository:
                 link_form="storekeeper",
                 purchase_request_id=int(pr_id),
                 role_tag="requester",
+            )
+            ArchiveRepository.record_archive(
+                conn,
+                category="purchase",
+                action_type="received",
+                entity_type="purchase_request",
+                entity_id=int(pr_id),
+                doc_number=str(row["pr_number"]),
+                title=f"دریافت کالای خرید {row['part_name']} ({recv_qty})",
+                summary=f"دریافت {recv_qty} {row['unit']} «{row['part_name']}» بابت {row['pr_number']} با رسید {doc['doc_number']}",
+                actor_user=actor_user,
+                channel="storekeeper_doc",
+                asset_node_id=eff_asset_id,
+                details={
+                    "part_code": row["part_code"],
+                    "part_name": row["part_name"],
+                    "received_qty": recv_qty,
+                    "warehouse_doc_number": doc["doc_number"],
+                    "requester_id": row["requester_id"],
+                },
             )
 
         log_event(

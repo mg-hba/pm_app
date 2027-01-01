@@ -152,7 +152,7 @@ export function BomExtractorBody({
       <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-            اسپینرهای فیلتر آبشاری ساختار درختی (انتخاب بالا ← فیلتر زیرمجموعه‌ها)
+            فیلتر آبشاری ساختار تجهیزات (انتخاب از رده بالا برای محدودسازی زیرمجموعه‌ها)
           </div>
           <div className="flex items-center gap-2">
             <button

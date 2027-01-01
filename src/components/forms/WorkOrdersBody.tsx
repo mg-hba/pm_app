@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api/client';
-import { canUserDo, DEFAULT_PREFS, formatDate, formatDigits, type UserLocalePrefs } from '../../i18n';
+import { canUserDo, DEFAULT_PREFS, formatDate, formatDateTime, formatDigits, type UserLocalePrefs } from '../../i18n';
 import type {
   ActionTemplateItem,
   AssetNode,
   AssetResponsibility,
+  ClosureChainStage,
+  ClosureSettings,
   ConsumedPartRef,
+  DocumentEditHistoryEntry,
   EmLog,
   EquipmentTypeItem,
   FormId,
@@ -18,6 +21,7 @@ import type {
 } from '../../types/pm';
 import { getCurrentTehranDateIso } from '../../utils/jalali';
 import { JalaliDatePicker } from '../JalaliDatePicker';
+import { SectionActionFooter } from '../SectionActionFooter';
 import { SectionDataTools } from '../SectionDataTools';
 import { TreeBrowser } from '../TreeBrowser';
 
@@ -33,6 +37,7 @@ interface WorkOrdersBodyProps {
   emLogs?: EmLog[];
   initialPartRequisitions?: PartRequisitionItem[];
   initialPurchaseRequests?: PurchaseRequestItem[];
+  initialClosureSettings?: ClosureSettings;
   currentUser?: PersonnelMember | null;
   prefs?: UserLocalePrefs;
   prefillAssetId?: number | string | null;
@@ -46,6 +51,17 @@ interface WorkOrdersBodyProps {
   onNotifyError: (msg: string) => void;
   onDataMutated: () => void;
 }
+
+const CLOSURE_APPROVER_MODES: Array<{ key: ClosureChainStage['approver_mode']; label: string }> = [
+  { key: 'creator_supervisor', label: 'سرپرست ایجادکننده' },
+  { key: 'resolver_supervisor', label: 'سرپرست مجری / رفع‌کننده' },
+  { key: 'pm_manager', label: 'مسئول نت (PM)' },
+  { key: 'direct_supervisor', label: 'سرپرست مستقیم' },
+  { key: 'unit_manager', label: 'مدیر واحد سازمانی' },
+  { key: 'upper_manager', label: 'مدیر بالادستی' },
+  { key: 'role', label: 'سمت مشخص' },
+  { key: 'person', label: 'فرد مشخص' },
+];
 
 function buildAssetsTreeFromFlat(flat: AssetNode[]): AssetNode[] {
   const byId: Record<number, AssetNode> = {};
@@ -70,6 +86,7 @@ export function WorkOrdersBody({
   emLogs = [],
   initialPartRequisitions = [],
   initialPurchaseRequests = [],
+  initialClosureSettings,
   currentUser = null,
   prefs = DEFAULT_PREFS,
   prefillAssetId,
@@ -86,6 +103,10 @@ export function WorkOrdersBody({
   const canCreateWo = canUserDo(currentUser, 'work_orders', 'create');
   const canEditWo = canUserDo(currentUser, 'work_orders', 'edit');
   const canDeleteWo = canUserDo(currentUser, 'work_orders', 'delete');
+  const canConfigureClosure =
+    Boolean(currentUser?.permissions?.is_admin) ||
+    canUserDo(currentUser, 'work_orders', 'approve') ||
+    canEditWo;
   const canRequestParts =
     !hidePartsDetail &&
     (canCreateWo ||
@@ -99,7 +120,9 @@ export function WorkOrdersBody({
     [propAssetsTree, assets],
   );
 
-  const [tab, setTab] = useState<'work_orders' | 'pm_schedules' | 'action_templates'>('work_orders');
+  const [tab, setTab] = useState<'work_orders' | 'pm_schedules' | 'action_templates' | 'closure_settings'>(
+    'work_orders',
+  );
   const [workOrders, setWorkOrders] = useState<WorkOrder[]>(initialWorkOrders);
   const [schedules, setSchedules] = useState<PmSchedule[]>(initialSchedules);
   const [actionTemplates, setActionTemplates] = useState<ActionTemplateItem[]>(initialActionTemplates);
@@ -107,6 +130,7 @@ export function WorkOrdersBody({
   const [partRequisitions, setPartRequisitions] = useState<PartRequisitionItem[]>(initialPartRequisitions);
   const [purchaseRequests, setPurchaseRequests] = useState<PurchaseRequestItem[]>(initialPurchaseRequests);
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [includeArchived, setIncludeArchived] = useState<boolean>(false);
 
   const initialSelectedWoId = useMemo(() => {
     const byId = Number(prefillWorkOrderId);
@@ -169,6 +193,44 @@ export function WorkOrdersBody({
   const [tplMinutes, setTplMinutes] = useState<number>(30);
   const [tplNotes, setTplNotes] = useState('');
 
+  // Edit WO / Progress / Edit Audit History / Closure Workflow State
+  const [submittingDraft, setSubmittingDraft] = useState(false);
+  const [editModeOpen, setEditModeOpen] = useState(false);
+  const [editWoTitle, setEditWoTitle] = useState('');
+  const [editWoType, setEditWoType] = useState<'PM' | 'CM' | 'EM'>('PM');
+  const [editWoPriority, setEditWoPriority] = useState<'low' | 'medium' | 'high' | 'critical'>('medium');
+  const [editWoAssigned, setEditWoAssigned] = useState('');
+  const [editWoDueDate, setEditWoDueDate] = useState('');
+  const [editWoDesc, setEditWoDesc] = useState('');
+  const [savingWoEdit, setSavingWoEdit] = useState(false);
+
+  const [progOpen, setProgOpen] = useState(false);
+  const [progNote, setProgNote] = useState('');
+  const [progHours, setProgHours] = useState<number>(0.5);
+  const [savingProg, setSavingProg] = useState(false);
+
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [woHistory, setWoHistory] = useState<Record<number, DocumentEditHistoryEntry[]>>({});
+  const [historyBusy, setHistoryBusy] = useState(false);
+
+  const [submitClosureOpen, setSubmitClosureOpen] = useState(false);
+  const [closureCompleteNotes, setClosureCompleteNotes] = useState('');
+  const [closureActualHours, setClosureActualHours] = useState<number>(1);
+  const [closureReviewNote, setClosureReviewNote] = useState('');
+  const [closureBusy, setClosureBusy] = useState(false);
+
+  const [closureSettings, setClosureSettings] = useState<ClosureSettings>(
+    initialClosureSettings ?? {
+      closure_approval_enabled: true,
+      default_closure_chain: [
+        { order: 1, stage_title: 'تایید سرپرست ایجادکننده', approver_mode: 'creator_supervisor' },
+        { order: 2, stage_title: 'تایید سرپرست مجری', approver_mode: 'resolver_supervisor' },
+        { order: 3, stage_title: 'تایید نهایی مسئول نت (PM)', approver_mode: 'pm_manager' },
+      ],
+    },
+  );
+  const [savingClosureSettings, setSavingClosureSettings] = useState(false);
+
   const selectedAsset = assets.find((a) => a.id === woAssetId);
   const selectedAssetEqType = selectedAsset?.equipment_type || 'تجهیز عمومی';
   const matchingTemplates = actionTemplates.filter((t) => t.equipment_type === selectedAssetEqType);
@@ -185,6 +247,17 @@ export function WorkOrdersBody({
   }, [personnelList.length]);
 
   useEffect(() => {
+    if (!initialClosureSettings) {
+      void api
+        .getClosureSettings()
+        .then((res) => setClosureSettings(res.settings))
+        .catch(() => {
+          // ignore
+        });
+    }
+  }, [initialClosureSettings]);
+
+  useEffect(() => {
     if (woAssetId) {
       void api
         .listResponsibilities(woAssetId, true)
@@ -193,9 +266,9 @@ export function WorkOrdersBody({
     }
   }, [woAssetId]);
 
-  const refreshLists = async () => {
+  const refreshLists = async (withArchived = includeArchived) => {
     const [woRes, pmRes, tplRes, reqRes, purRes] = await Promise.all([
-      api.listWorkOrders(statusFilter),
+      api.listWorkOrders(statusFilter, withArchived),
       api.listPmSchedules(),
       api.listActionTemplates(),
       hidePartsDetail ? Promise.resolve({ items: [] as PartRequisitionItem[] }) : api.listPartRequisitions(),
@@ -209,81 +282,145 @@ export function WorkOrdersBody({
   };
 
   useEffect(() => {
-    void refreshLists();
-  }, [statusFilter]);
+    void refreshLists(includeArchived);
+  }, [statusFilter, includeArchived]);
+
+  const handleSaveNewWorkOrder = async () => {
+    if (!canCreateWo) {
+      onNotifyError('شما مجوز ثبت دستور کار جدید را ندارید.');
+      return;
+    }
+    if (!woTitle.trim()) {
+      onNotifyError('عنوان دستور کار را وارد کنید.');
+      return;
+    }
+    setSubmittingDraft(true);
+    try {
+      const combinedDesc = [
+        woDesc.trim(),
+        selectedActions.length > 0 ? `اقدامات انتخاب‌شده:\n- ${selectedActions.join('\n- ')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const finalAssigned = woAssigned === '__custom__' ? woAssignedCustom.trim() : woAssigned;
+
+      const res = await api.createWorkOrder({
+        asset_node_id: woAssetId,
+        wo_type: woType,
+        priority: woPriority,
+        title: woTitle,
+        assigned_to: finalAssigned,
+        due_date: woDueDate,
+        description: combinedDesc,
+        consumed_parts: consumedParts,
+        selected_actions: selectedActions,
+      });
+      setWoTitle('');
+      setWoDesc('');
+      setSelectedActions([]);
+      setConsumedParts([]);
+      await refreshLists();
+      setSelectedWoId(res.item.id);
+      onDataMutated();
+      onNotifySaved(`دستور کار جدید (${res.item.doc_number || res.item.wo_number}) ثبت شد.`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت دستور کار');
+    } finally {
+      setSubmittingDraft(false);
+    }
+  };
+
+  const handleSaveNewPmSchedule = async () => {
+    if (!canCreateWo) {
+      onNotifyError('شما مجوز ثبت برنامه PM را ندارید.');
+      return;
+    }
+    if (!pmTitle.trim()) {
+      onNotifyError('عنوان برنامه نت پیشگیرانه را وارد کنید.');
+      return;
+    }
+    setSubmittingDraft(true);
+    try {
+      const finalPmAssigned = pmAssigned === '__custom__' ? pmAssignedCustom.trim() : pmAssigned;
+      await api.createPmSchedule({
+        asset_node_id: pmAssetId,
+        title: pmTitle,
+        frequency_type: pmFreq,
+        assigned_to: finalPmAssigned,
+        next_due_date: pmNextDate,
+        checklist_items: pmChecklist,
+      });
+      setPmTitle('');
+      setPmChecklist('');
+      await refreshLists();
+      onDataMutated();
+      onNotifySaved('برنامه دوره‌ای PM ثبت شد.');
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت برنامه PM');
+    } finally {
+      setSubmittingDraft(false);
+    }
+  };
+
+  const handleSaveNewActionTemplate = async () => {
+    if (!canCreateWo) {
+      onNotifyError('شما مجوز ثبت اقدام پیش‌فرض را ندارید.');
+      return;
+    }
+    if (!tplTitle.trim()) {
+      onNotifyError('عنوان اقدام پیش‌فرض را وارد کنید.');
+      return;
+    }
+    setSubmittingDraft(true);
+    try {
+      await api.createActionTemplate({
+        equipment_type: tplEquipmentType,
+        title: tplTitle,
+        default_minutes: tplMinutes,
+        notes: tplNotes,
+      });
+      setTplTitle('');
+      setTplNotes('');
+      await refreshLists();
+      onNotifySaved(`اقدام پیش‌فرض برای «${tplEquipmentType}» ذخیره شد.`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت اقدام پیش‌فرض');
+    } finally {
+      setSubmittingDraft(false);
+    }
+  };
+
+  const handleSaveClosureSettings = async () => {
+    setSavingClosureSettings(true);
+    try {
+      const res = await api.saveClosureSettings({
+        closure_approval_enabled: closureSettings.closure_approval_enabled,
+        default_closure_chain: closureSettings.default_closure_chain.map((st, idx) => ({
+          ...st,
+          order: idx + 1,
+        })),
+      });
+      setClosureSettings(res.settings);
+      onDataMutated();
+      onNotifySaved('تنظیمات سلسله‌مراتب تایید بستن دستور کار و EM ذخیره شد.');
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ذخیره تنظیمات تایید بستن');
+    } finally {
+      setSavingClosureSettings(false);
+    }
+  };
 
   useEffect(() => {
     onRegisterSave(async () => {
-      if (!canCreateWo) {
-        onNotifyError('شما مجوز ثبت مورد جدید در بخش دستور کار را ندارید.');
-        return;
-      }
       if (tab === 'work_orders') {
-        if (!woTitle.trim()) {
-          onNotifyError('عنوان دستور کار را وارد کنید.');
-          return;
-        }
-        const combinedDesc = [
-          woDesc.trim(),
-          selectedActions.length > 0 ? `اقدامات انتخاب‌شده:\n- ${selectedActions.join('\n- ')}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n\n');
-
-        const finalAssigned = woAssigned === '__custom__' ? woAssignedCustom.trim() : woAssigned;
-
-        await api.createWorkOrder({
-          asset_node_id: woAssetId,
-          wo_type: woType,
-          priority: woPriority,
-          title: woTitle,
-          assigned_to: finalAssigned,
-          due_date: woDueDate,
-          description: combinedDesc,
-          consumed_parts: consumedParts,
-          selected_actions: selectedActions,
-        });
-        setWoTitle('');
-        setWoDesc('');
-        setSelectedActions([]);
-        setConsumedParts([]);
-        await refreshLists();
-        onDataMutated();
-        onNotifySaved('دستور کار جدید همراه با اقدامات انتخاب‌شده ثبت شد.');
+        await handleSaveNewWorkOrder();
       } else if (tab === 'pm_schedules') {
-        if (!pmTitle.trim()) {
-          onNotifyError('عنوان برنامه نت پیشگیرانه را وارد کنید.');
-          return;
-        }
-        const finalPmAssigned = pmAssigned === '__custom__' ? pmAssignedCustom.trim() : pmAssigned;
-        await api.createPmSchedule({
-          asset_node_id: pmAssetId,
-          title: pmTitle,
-          frequency_type: pmFreq,
-          assigned_to: finalPmAssigned,
-          next_due_date: pmNextDate,
-          checklist_items: pmChecklist,
-        });
-        setPmTitle('');
-        setPmChecklist('');
-        await refreshLists();
-        onDataMutated();
-        onNotifySaved('برنامه دوره‌ای PM ثبت شد.');
+        await handleSaveNewPmSchedule();
+      } else if (tab === 'action_templates') {
+        await handleSaveNewActionTemplate();
       } else {
-        if (!tplTitle.trim()) {
-          onNotifyError('عنوان اقدام پیش‌فرض را وارد کنید.');
-          return;
-        }
-        await api.createActionTemplate({
-          equipment_type: tplEquipmentType,
-          title: tplTitle,
-          default_minutes: tplMinutes,
-          notes: tplNotes,
-        });
-        setTplTitle('');
-        setTplNotes('');
-        await refreshLists();
-        onNotifySaved(`اقدام پیش‌فرض برای «${tplEquipmentType}» ذخیره شد.`);
+        await handleSaveClosureSettings();
       }
     });
 
@@ -321,6 +458,7 @@ export function WorkOrdersBody({
     tplTitle,
     tplMinutes,
     tplNotes,
+    closureSettings,
     onRegisterSave,
     onRegisterCancel,
     onNotifySaved,
@@ -360,6 +498,143 @@ export function WorkOrdersBody({
     () => workOrders.find((w) => w.id === selectedWoId) ?? workOrders[0] ?? null,
     [workOrders, selectedWoId],
   );
+
+  useEffect(() => {
+    setEditModeOpen(false);
+    setProgOpen(false);
+    setHistoryOpen(false);
+    setSubmitClosureOpen(false);
+  }, [selectedWo?.id]);
+
+  const startEditSelectedWo = () => {
+    if (!selectedWo) return;
+    setEditWoTitle(selectedWo.title);
+    setEditWoType(selectedWo.wo_type);
+    setEditWoPriority(selectedWo.priority);
+    setEditWoAssigned(selectedWo.assigned_to || '');
+    setEditWoDueDate(selectedWo.due_date || getCurrentTehranDateIso());
+    setEditWoDesc(selectedWo.description || '');
+    setEditModeOpen(true);
+  };
+
+  const handleSaveSelectedWoEdit = async () => {
+    if (!selectedWo) return;
+    if (!editWoTitle.trim()) {
+      onNotifyError('عنوان دستور کار نمی‌تواند خالی باشد.');
+      return;
+    }
+    setSavingWoEdit(true);
+    try {
+      await api.updateWorkOrder(selectedWo.id, {
+        title: editWoTitle.trim(),
+        wo_type: editWoType,
+        priority: editWoPriority,
+        assigned_to: editWoAssigned.trim(),
+        due_date: editWoDueDate,
+        description: editWoDesc.trim(),
+      });
+      setEditModeOpen(false);
+      await refreshLists();
+      if (historyOpen) {
+        const h = await api.getEditHistory('work_order', selectedWo.id);
+        setWoHistory((prev) => ({ ...prev, [selectedWo.id]: h.items }));
+      }
+      onDataMutated();
+      onNotifySaved(`ویرایش سند ${selectedWo.doc_number || selectedWo.wo_number} با تاریخچه تغییرات ثبت شد.`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ویرایش دستور کار');
+    } finally {
+      setSavingWoEdit(false);
+    }
+  };
+
+  const handleLogWoProgress = async () => {
+    if (!selectedWo) return;
+    if (!progNote.trim()) {
+      onNotifyError('شرح پیشرفت انجام‌شده را وارد کنید.');
+      return;
+    }
+    setSavingProg(true);
+    try {
+      await api.logWorkOrderProgress(selectedWo.id, {
+        note: progNote.trim(),
+        hours_spent: progHours || 0,
+      });
+      setProgNote('');
+      setProgOpen(false);
+      await refreshLists();
+      onDataMutated();
+      onNotifySaved(`پیشرفت کار برای ${selectedWo.doc_number || selectedWo.wo_number} ثبت شد.`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت پیشرفت کار');
+    } finally {
+      setSavingProg(false);
+    }
+  };
+
+  const toggleWoHistory = async () => {
+    if (!selectedWo) return;
+    if (historyOpen) {
+      setHistoryOpen(false);
+      return;
+    }
+    setHistoryOpen(true);
+    setHistoryBusy(true);
+    try {
+      const res = await api.getEditHistory('work_order', selectedWo.id);
+      setWoHistory((prev) => ({ ...prev, [selectedWo.id]: res.items }));
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در دریافت تاریخچه ویرایش‌ها');
+    } finally {
+      setHistoryBusy(false);
+    }
+  };
+
+  const handleSubmitWoClosure = async () => {
+    if (!selectedWo) return;
+    setClosureBusy(true);
+    try {
+      const res = await api.submitWorkOrderClosure(selectedWo.id, {
+        completion_notes: closureCompleteNotes.trim(),
+        actual_work_hours: closureActualHours,
+      });
+      setSubmitClosureOpen(false);
+      setClosureCompleteNotes('');
+      await refreshLists();
+      onDataMutated();
+      if (res.item.is_archived) {
+        onNotifySaved(`دستور کار ${selectedWo.doc_number || selectedWo.wo_number} تکمیل، در گزارش کار ثبت و بایگانی شد.`);
+      } else {
+        onNotifySaved(`دستور کار ${selectedWo.doc_number || selectedWo.wo_number} برای تایید سلسله‌مراتب ارسال شد.`);
+      }
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ارسال برای تایید بستن');
+    } finally {
+      setClosureBusy(false);
+    }
+  };
+
+  const handleReviewWoClosure = async (decision: 'approve' | 'reject') => {
+    if (!selectedWo) return;
+    setClosureBusy(true);
+    try {
+      const res = await api.reviewWorkOrderClosure(selectedWo.id, decision, closureReviewNote.trim());
+      setClosureReviewNote('');
+      await refreshLists();
+      onDataMutated();
+      if (decision === 'reject') {
+        onNotifySaved(`دستور کار ${selectedWo.doc_number || selectedWo.wo_number} برای تکمیل/اصلاح عودت داده شد.`);
+      } else if (res.item.is_archived) {
+        onNotifySaved(`تایید نهایی انجام شد؛ سند ${selectedWo.doc_number || selectedWo.wo_number} به گزارش کار و بایگانی منتقل شد.`);
+      } else {
+        onNotifySaved(`مرحله تایید بستن سند ${selectedWo.doc_number || selectedWo.wo_number} ثبت شد.`);
+      }
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در بررسی تایید بستن');
+    } finally {
+      setClosureBusy(false);
+    }
+  };
 
   const selectedWoEm = useMemo(
     () => (selectedWo?.em_log_id ? emLogs.find((e) => e.id === selectedWo.em_log_id) ?? null : null),
@@ -515,21 +790,45 @@ export function WorkOrdersBody({
                 : 'text-slate-600 dark:text-slate-300'
             }`}
           >
-            اقدامات پیش‌فرض تجهیزات ({actionTemplates.length})
+            اقدامات پیش‌فرض تجهیزات ({formatDigits(actionTemplates.length, prefs.digits)})
           </button>
+          {canConfigureClosure && (
+            <button
+              type="button"
+              onClick={() => setTab('closure_settings')}
+              className={`px-3.5 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+                tab === 'closure_settings'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              زنجیره تایید بستن
+            </button>
+          )}
         </div>
 
         {tab === 'work_orders' && (
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-          >
-            <option value="all">همه وضعیت‌ها</option>
-            <option value="open">باز</option>
-            <option value="in_progress">در حال انجام</option>
-            <option value="completed">تکمیل‌شده</option>
-          </select>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-600 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={includeArchived}
+                onChange={(e) => setIncludeArchived(e.target.checked)}
+              />
+              <span>نمایش بایگانی‌شده‌ها</span>
+            </label>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+            >
+              <option value="all">همه وضعیت‌ها</option>
+              <option value="open">باز</option>
+              <option value="in_progress">در حال انجام</option>
+              <option value="pending_closure">در انتظار تایید بستن</option>
+              <option value="completed">تکمیل‌شده</option>
+            </select>
+          </div>
         )}
       </div>
 
@@ -754,6 +1053,18 @@ export function WorkOrdersBody({
               placeholder="توضیحات تکمیلی..."
               className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
             />
+
+            <SectionActionFooter
+              submitLabel="ثبت دستور کار"
+              isSaving={submittingDraft}
+              onSubmit={() => void handleSaveNewWorkOrder()}
+              onCancel={() => {
+                setWoTitle('');
+                setWoDesc('');
+                setSelectedActions([]);
+                setConsumedParts([]);
+              }}
+            />
           </div>
           )}
 
@@ -782,14 +1093,19 @@ export function WorkOrdersBody({
                         }`}
                       >
                         <td className="py-2.5 px-3 font-mono-tabular whitespace-nowrap">
-                          {wo.wo_number}
-                          <div className="text-[11px] text-slate-400">{wo.wo_type}</div>
+                          <div className="font-semibold text-blue-800 dark:text-blue-300">
+                            {wo.doc_number || wo.wo_number}
+                          </div>
+                          <div className="text-[11px] text-slate-400">
+                            {wo.wo_type}
+                            {(wo.edit_count ?? 0) > 0 ? ` · ${formatDigits(wo.edit_count ?? 0, prefs.digits)} ویرایش` : ''}
+                          </div>
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="font-medium text-slate-900 dark:text-slate-100">{wo.title}</div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
                             {wo.asset_name} ({wo.equipment_type || 'عمومی'})
-                            {wo.selected_actions?.length ? ` · ${wo.selected_actions.length} اقدام انتخابی` : ''}
+                            {wo.selected_actions?.length ? ` · ${formatDigits(wo.selected_actions.length, prefs.digits)} اقدام` : ''}
                           </div>
                         </td>
                         <td className="py-2.5 px-3 whitespace-nowrap text-slate-600 dark:text-slate-300">
@@ -799,7 +1115,7 @@ export function WorkOrdersBody({
                           </div>
                         </td>
                         <td className="py-2.5 px-3" onClick={(e) => e.stopPropagation()}>
-                          {canEditWo ? (
+                          {canEditWo && !wo.is_archived && wo.closure_status !== 'pending_closure' ? (
                             <select
                               value={wo.status}
                               onChange={(e) => void handleStatusChange(wo.id, e.target.value)}
@@ -812,52 +1128,379 @@ export function WorkOrdersBody({
                             </select>
                           ) : (
                             <span className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-[11px]">
-                              {wo.status === 'completed'
-                                ? 'تکمیل‌شده'
-                                : wo.status === 'in_progress'
-                                  ? 'در حال انجام'
-                                  : wo.status === 'cancelled'
-                                    ? 'لغو'
-                                    : 'باز'}
+                              {wo.closure_status === 'closed_archived' || wo.is_archived
+                                ? 'بسته‌شده و بایگانی'
+                                : wo.closure_status === 'pending_closure'
+                                  ? 'در انتظار تایید بستن'
+                                  : wo.status === 'completed'
+                                    ? 'تکمیل‌شده'
+                                    : wo.status === 'in_progress'
+                                      ? 'در حال انجام'
+                                      : wo.status === 'cancelled'
+                                        ? 'لغو'
+                                        : 'باز'}
                             </span>
                           )}
                         </td>
                       </tr>
                     );
                   })}
+                  {workOrders.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="py-8 text-center text-slate-500">
+                        دستور کار فعالی در این فیلتر وجود ندارد.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
 
-            {/* Selected Work Order Detail + Linked EM + Equipment Spare Parts + Part Requisitions & Purchase Request */}
+            {/* Selected Work Order Detail + Edit + Progress + History + Closure Workflow + Parts */}
             {selectedWo && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
                   <div>
-                    <div className="font-bold text-sm text-slate-900 dark:text-slate-100">
-                      پرونده دستور کار <span className="font-mono-tabular">{selectedWo.wo_number}</span> —{' '}
-                      {selectedWo.title}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 font-mono-tabular text-[11px] font-semibold">
+                        سند: {selectedWo.doc_number || selectedWo.wo_number}
+                      </span>
+                      <span className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                        {selectedWo.title}
+                      </span>
+                      {(selectedWo.edit_count ?? 0) > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 text-[10px]">
+                          {formatDigits(selectedWo.edit_count ?? 0, prefs.digits)} ویرایش
+                        </span>
+                      )}
                     </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
                       تجهیز: <strong>{selectedWo.asset_name}</strong> ({selectedWo.asset_code}) · مسئول:{' '}
                       {selectedWo.assigned_to || '—'}
                       {selectedWoEm ? ` · مرتبط با توقف EM: ${selectedWoEm.title}` : ''}
                     </div>
                   </div>
-                  {canViewStorekeeper && onOpenRelatedForm && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(selectedWo.can_user_edit ?? canEditWo) && (
+                      <button
+                        type="button"
+                        onClick={() => (editModeOpen ? setEditModeOpen(false) : startEditSelectedWo())}
+                        className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] cursor-pointer"
+                      >
+                        {editModeOpen ? 'بستن ویرایش' : 'ویرایش دستور کار'}
+                      </button>
+                    )}
+                    {!selectedWo.is_archived && (selectedWo.can_user_progress ?? canEditWo) && (
+                      <button
+                        type="button"
+                        onClick={() => setProgOpen((v) => !v)}
+                        className="px-2.5 py-1 rounded-lg border border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-[11px] cursor-pointer"
+                      >
+                        ثبت پیشرفت
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => onOpenRelatedForm('storekeeper', { tab: 'requisitions' })}
-                      className="px-2.5 py-1 rounded-lg border border-blue-600 text-blue-700 dark:text-blue-400 text-[11px] cursor-pointer"
+                      onClick={() => void toggleWoHistory()}
+                      className="px-2.5 py-1 rounded-lg border border-purple-300 dark:border-purple-800 text-purple-700 dark:text-purple-300 text-[11px] cursor-pointer"
                     >
-                      باز کردن کارتابل انباردار
+                      {historyOpen ? 'بستن تاریخچه' : 'تاریخچه ویرایش‌ها'}
                     </button>
-                  )}
+                    {!selectedWo.is_archived &&
+                      selectedWo.closure_status !== 'pending_closure' &&
+                      selectedWo.closure_status !== 'closed_archived' &&
+                      (selectedWo.can_user_progress ?? canEditWo) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClosureActualHours(selectedWo.actual_work_hours || 1);
+                            setSubmitClosureOpen((v) => !v);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          ارسال برای تایید بستن
+                        </button>
+                      )}
+                    {canViewStorekeeper && onOpenRelatedForm && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenRelatedForm('storekeeper', { tab: 'requisitions' })}
+                        className="px-2.5 py-1 rounded-lg border border-blue-600 text-blue-700 dark:text-blue-400 text-[11px] cursor-pointer"
+                      >
+                        کارتابل انباردار
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {selectedWo.description && (
                   <div className="rounded-lg bg-slate-50 dark:bg-slate-950/50 p-2.5 text-slate-700 dark:text-slate-300 whitespace-pre-line">
                     {selectedWo.description}
+                  </div>
+                )}
+
+                {/* Inline Edit Selected WO */}
+                {editModeOpen && (
+                  <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-3 space-y-2.5">
+                    <div className="font-semibold text-blue-900 dark:text-blue-200">
+                      ویرایش دستور کار ({selectedWo.doc_number || selectedWo.wo_number})
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="block space-y-1 sm:col-span-2">
+                        <span>عنوان دستور کار *</span>
+                        <input
+                          type="text"
+                          value={editWoTitle}
+                          onChange={(e) => setEditWoTitle(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span>نوع</span>
+                        <select
+                          value={editWoType}
+                          onChange={(e) => setEditWoType(e.target.value as 'PM' | 'CM' | 'EM')}
+                          className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        >
+                          <option value="PM">PM</option>
+                          <option value="CM">CM</option>
+                          <option value="EM">EM</option>
+                        </select>
+                      </label>
+                      <label className="block space-y-1">
+                        <span>اولویت</span>
+                        <select
+                          value={editWoPriority}
+                          onChange={(e) => setEditWoPriority(e.target.value as typeof editWoPriority)}
+                          className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        >
+                          <option value="low">عادی</option>
+                          <option value="medium">متوسط</option>
+                          <option value="high">بالا</option>
+                          <option value="critical">بحرانی</option>
+                        </select>
+                      </label>
+                      <label className="block space-y-1">
+                        <span>مسئول انجام</span>
+                        <input
+                          type="text"
+                          value={editWoAssigned}
+                          onChange={(e) => setEditWoAssigned(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </label>
+                      <div className="block space-y-1">
+                        <span>موعد انجام</span>
+                        <JalaliDatePicker value={editWoDueDate} onChange={setEditWoDueDate} prefs={prefs} />
+                      </div>
+                      <label className="block space-y-1 sm:col-span-2">
+                        <span>شرح و توضیحات</span>
+                        <textarea
+                          rows={2}
+                          value={editWoDesc}
+                          onChange={(e) => setEditWoDesc(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </label>
+                    </div>
+                    <SectionActionFooter
+                      submitLabel="ثبت تغییرات ویرایش"
+                      isSaving={savingWoEdit}
+                      onSubmit={() => void handleSaveSelectedWoEdit()}
+                      onCancel={() => setEditModeOpen(false)}
+                    />
+                  </div>
+                )}
+
+                {/* Inline Progress Logging */}
+                {progOpen && (
+                  <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2">
+                    <div className="font-semibold text-slate-800 dark:text-slate-100">
+                      ثبت پیشرفت کار دستور کار
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <input
+                        type="text"
+                        value={progNote}
+                        onChange={(e) => setProgNote(e.target.value)}
+                        placeholder="شرح اقدامات انجام‌شده در این مرحله..."
+                        className="sm:col-span-3 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.25}
+                        value={progHours}
+                        onChange={(e) => setProgHours(Number(e.target.value) || 0)}
+                        placeholder="ساعت کار"
+                        className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
+                      />
+                    </div>
+                    <SectionActionFooter
+                      submitLabel="ثبت پیشرفت"
+                      isSaving={savingProg}
+                      onSubmit={() => void handleLogWoProgress()}
+                      onCancel={() => setProgOpen(false)}
+                    />
+                  </div>
+                )}
+
+                {/* Progress Timeline */}
+                {selectedWo.progress_notes && selectedWo.progress_notes.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-2.5 space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      گزارش پیشرفت‌ها ({formatDigits(selectedWo.progress_notes.length, prefs.digits)}):
+                    </div>
+                    {selectedWo.progress_notes.map((pn, idx) => (
+                      <div key={idx} className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap gap-2">
+                        <span className="font-medium">{pn.actor_name}</span>
+                        <span>· {pn.note}</span>
+                        {pn.hours_spent ? (
+                          <span className="font-mono-tabular text-blue-700 dark:text-blue-400">
+                            ({formatDigits(pn.hours_spent, prefs.digits)} ساعت)
+                          </span>
+                        ) : null}
+                        <span className="font-mono-tabular text-slate-400">
+                          {pn.created_at_jalali || formatDateTime(pn.created_at, prefs, true)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Submit for Closure Panel */}
+                {submitClosureOpen && (
+                  <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-2">
+                    <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                      ارسال دستور کار جهت تایید بستن و بایگانی
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <input
+                        type="text"
+                        value={closureCompleteNotes}
+                        onChange={(e) => setClosureCompleteNotes(e.target.value)}
+                        placeholder="گزارش نهایی انجام کار..."
+                        className="sm:col-span-3 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                      <input
+                        type="number"
+                        min={0.25}
+                        step={0.25}
+                        value={closureActualHours}
+                        onChange={(e) => setClosureActualHours(Number(e.target.value) || 0.5)}
+                        placeholder="ساعت کار کل"
+                        className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
+                      />
+                    </div>
+                    <SectionActionFooter
+                      submitLabel="تایید و ارسال به سلسله‌مراتب"
+                      isSaving={closureBusy}
+                      onSubmit={() => void handleSubmitWoClosure()}
+                      onCancel={() => setSubmitClosureOpen(false)}
+                    />
+                  </div>
+                )}
+
+                {/* Closure Steps Pipeline */}
+                {selectedWo.closure_steps && selectedWo.closure_steps.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50/40 dark:bg-amber-950/20 p-2.5 space-y-2">
+                    <div className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                      مراحل تایید بستن دستور کار و انتقال به بایگانی:
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedWo.closure_steps.map((st) => (
+                        <span
+                          key={st.order}
+                          className={`px-2 py-0.5 rounded border text-[10px] ${
+                            st.status === 'approved'
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                              : st.status === 'rejected'
+                                ? 'border-red-300 bg-red-50 text-red-800 dark:bg-red-950/50 dark:text-red-300'
+                                : 'border-slate-300 bg-white text-slate-600 dark:bg-slate-900 dark:text-slate-300'
+                          }`}
+                        >
+                          {formatDigits(st.order, prefs.digits)}. {st.stage_title} (
+                          {st.actor_name || st.candidate_names.join(' / ') || 'مدیر مربوطه'})
+                        </span>
+                      ))}
+                    </div>
+                    {selectedWo.can_approve_closure_stage && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={closureReviewNote}
+                          onChange={(e) => setClosureReviewNote(e.target.value)}
+                          placeholder="یادداشت تایید یا دلیل عودت..."
+                          className="flex-1 min-w-[160px] px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={closureBusy}
+                          onClick={() => void handleReviewWoClosure('approve')}
+                          className="px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          تایید بستن
+                        </button>
+                        <button
+                          type="button"
+                          disabled={closureBusy}
+                          onClick={() => void handleReviewWoClosure('reject')}
+                          className="px-3 py-1 rounded-lg bg-red-700 hover:bg-red-800 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          عودت برای اصلاح
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Edit Audit Trail History */}
+                {historyOpen && (
+                  <div className="rounded-lg border border-purple-200 dark:border-purple-900 bg-purple-50/30 dark:bg-purple-950/20 p-3 space-y-2">
+                    <div className="font-semibold text-purple-900 dark:text-purple-200">
+                      تاریخچه ویرایش‌های سند {selectedWo.doc_number || selectedWo.wo_number}
+                    </div>
+                    {historyBusy ? (
+                      <div className="text-[11px] text-slate-500">در حال بارگذاری...</div>
+                    ) : (woHistory[selectedWo.id] ?? []).length === 0 ? (
+                      <div className="text-[11px] text-slate-500">هنوز ویرایشی روی این سند ثبت نشده است.</div>
+                    ) : (
+                      <div className="space-y-2 max-h-56 overflow-y-auto">
+                        {(woHistory[selectedWo.id] ?? []).map((h) => (
+                          <div
+                            key={h.id}
+                            className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 space-y-1 text-[11px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {h.edited_by_name}
+                                {h.editor_role ? ` (${h.editor_role})` : ''}
+                              </span>
+                              <span className="text-slate-500">
+                                روش/بخش: {h.channel_label || h.channel} ·{' '}
+                                <span className="font-mono-tabular">
+                                  {h.edited_at_jalali || formatDateTime(h.edited_at, prefs, true)}
+                                </span>
+                              </span>
+                            </div>
+                            {h.summary && <div className="text-slate-600 dark:text-slate-300">{h.summary}</div>}
+                            {h.changes.length > 0 && (
+                              <div className="space-y-0.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                                {h.changes.map((c, idx) => (
+                                  <div key={idx} className="text-slate-600 dark:text-slate-300">
+                                    <strong>{c.label}:</strong>{' '}
+                                    <span className="line-through text-red-700 dark:text-red-400">
+                                      {c.before || '—'}
+                                    </span>{' '}
+                                    ← <span className="text-emerald-700 dark:text-emerald-400">{c.after || '—'}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1242,6 +1885,16 @@ export function WorkOrdersBody({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
             </label>
+
+            <SectionActionFooter
+              submitLabel="ثبت برنامه PM"
+              isSaving={submittingDraft}
+              onSubmit={() => void handleSaveNewPmSchedule()}
+              onCancel={() => {
+                setPmTitle('');
+                setPmChecklist('');
+              }}
+            />
           </div>
           )}
 
@@ -1332,6 +1985,16 @@ export function WorkOrdersBody({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
             </label>
+
+            <SectionActionFooter
+              submitLabel="ثبت اقدام پیش‌فرض"
+              isSaving={submittingDraft}
+              onSubmit={() => void handleSaveNewActionTemplate()}
+              onCancel={() => {
+                setTplTitle('');
+                setTplNotes('');
+              }}
+            />
           </div>
           )}
 
@@ -1378,6 +2041,125 @@ export function WorkOrdersBody({
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* TAB 4: Configurable Closure Approval Hierarchy Settings */}
+      {tab === 'closure_settings' && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div>
+              <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                تنظیمات سلسله‌مراتب تایید بستن دستور کار و خرابی اضطراری (پیش از بایگانی)
+              </h4>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                پس از ثبت پایان کار، سند ابتدا مراحل تایید زیر را طی کرده و سپس در گزارش کار و بایگانی ثبت می‌شود.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 cursor-pointer font-medium">
+              <input
+                type="checkbox"
+                checked={closureSettings.closure_approval_enabled}
+                onChange={(e) =>
+                  setClosureSettings((s) => ({ ...s, closure_approval_enabled: e.target.checked }))
+                }
+              />
+              <span>فعال بودن تایید سلسله‌مراتبی پیش از بایگانی</span>
+            </label>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                مراحل تایید پیش‌فرض ({formatDigits(closureSettings.default_closure_chain.length, prefs.digits)} مرحله):
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setClosureSettings((s) => ({
+                    ...s,
+                    default_closure_chain: [
+                      ...s.default_closure_chain,
+                      {
+                        order: s.default_closure_chain.length + 1,
+                        stage_title: `مرحله تایید ${s.default_closure_chain.length + 1}`,
+                        approver_mode: 'direct_supervisor',
+                      },
+                    ],
+                  }))
+                }
+                className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                + افزودن مرحله تایید
+              </button>
+            </div>
+
+            {closureSettings.default_closure_chain.map((st, idx) => (
+              <div
+                key={idx}
+                className="grid grid-cols-12 gap-2 items-center rounded-lg border border-slate-200 dark:border-slate-800 p-2 bg-slate-50/50 dark:bg-slate-950/40"
+              >
+                <span className="col-span-1 font-mono-tabular text-center font-semibold">
+                  {formatDigits(idx + 1, prefs.digits)}
+                </span>
+                <input
+                  type="text"
+                  value={st.stage_title}
+                  onChange={(e) =>
+                    setClosureSettings((s) => ({
+                      ...s,
+                      default_closure_chain: s.default_closure_chain.map((x, i) =>
+                        i === idx ? { ...x, stage_title: e.target.value } : x,
+                      ),
+                    }))
+                  }
+                  placeholder="عنوان مرحله..."
+                  className="col-span-5 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+                <select
+                  value={st.approver_mode}
+                  onChange={(e) =>
+                    setClosureSettings((s) => ({
+                      ...s,
+                      default_closure_chain: s.default_closure_chain.map((x, i) =>
+                        i === idx
+                          ? { ...x, approver_mode: e.target.value as ClosureChainStage['approver_mode'] }
+                          : x,
+                      ),
+                    }))
+                  }
+                  className="col-span-5 px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  {CLOSURE_APPROVER_MODES.map((m) => (
+                    <option key={m.key} value={m.key}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setClosureSettings((s) => ({
+                      ...s,
+                      default_closure_chain: s.default_closure_chain.filter((_, i) => i !== idx),
+                    }))
+                  }
+                  className="col-span-1 text-red-700 text-center cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <SectionActionFooter
+            submitLabel="ثبت تنظیمات زنجیره تایید بستن"
+            isSaving={savingClosureSettings}
+            onSubmit={() => void handleSaveClosureSettings()}
+            onCancel={() => {
+              if (initialClosureSettings) setClosureSettings(initialClosureSettings);
+            }}
+          />
         </div>
       )}
     </div>

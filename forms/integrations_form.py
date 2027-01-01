@@ -30,11 +30,11 @@ def build_integrations_body(params: dict[str, Any]) -> dict[str, Any]:
 def register_integrations_form() -> None:
     FormBuilder.register(
         form_id="integrations",
-        title="یکپارچه‌سازی، فیلدهای سفارشی و وب‌هوک‌ها",
-        subtitle="تعریف فیلدهای پویا، وب‌هوک‌های HMAC-SHA256، نگاشت فیلدها و کلیدهای API برای ERP/MES",
+        title="فیلدهای سفارشی و ارتباط با سامانه‌ها",
+        subtitle="افزودن فیلد دلخواه به فرم‌ها و تنظیم ارسال خودکار رویدادها",
         provider=build_integrations_body,
-        save_label="ذخیره تنظیمات (Save)",
-        cancel_label="بستن (Cancel)",
+        save_label="ثبت تغییرات",
+        cancel_label="بستن",
         supports_save=True,
         default_size="wide",
     )

@@ -12,6 +12,7 @@ from .storage_repo import StorageRepository
 from .integrations_repo import IntegrationsRepository
 from .warehouse_repo import WarehouseRepository
 from .admin_affairs_repo import AdminAffairsRepository
+from .archive_repo import ArchiveRepository
 from .forensic_logger import install_global_crash_hooks, log_event
 from .plugins import emit_event, register_hook
 
@@ -33,6 +34,7 @@ __all__ = [
     "IntegrationsRepository",
     "WarehouseRepository",
     "AdminAffairsRepository",
+    "ArchiveRepository",
     "install_global_crash_hooks",
     "log_event",
     "emit_event",

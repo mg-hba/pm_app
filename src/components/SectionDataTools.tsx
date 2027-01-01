@@ -27,8 +27,8 @@ export function SectionDataTools({
   sectionKey,
   moduleKey,
   currentUser,
-  version = '0.0.0.5',
-  title = 'خروجی و ایمپورت تفکیک‌شده با اعتبارسنجی',
+  version = '0.0.0.5.1',
+  title = 'خروجی و بارگذاری فایل تفکیک‌شده',
   formats = ['xlsx', 'csv', 'json'],
   onImported,
   onNotifySaved,
@@ -127,7 +127,7 @@ export function SectionDataTools({
                 onClick={() => fileRef.current?.click()}
                 className="px-2.5 py-1 rounded-lg bg-slate-800 dark:bg-slate-100 text-white dark:text-slate-900 font-medium hover:opacity-90 cursor-pointer disabled:opacity-50"
               >
-                {busy === 'validate' ? 'در حال اعتبارسنجی...' : 'انتخاب فایل برای ایمپورت (Dry-Run)'}
+                {busy === 'validate' ? 'در حال بررسی فایل...' : 'انتخاب فایل برای بررسی و ایمپورت'}
               </button>
             </>
           )}
@@ -178,8 +178,8 @@ export function SectionDataTools({
                 {busy === 'apply'
                   ? 'در حال اعمال...'
                   : validation.summary.total_errors > 0
-                    ? 'اعمال ردیف‌های معتبر (Upsert)'
-                    : 'تایید و اعمال نهایی'}
+                    ? 'ثبت و به‌روزرسانی ردیف‌های معتبر'
+                    : 'تایید و ثبت نهایی'}
               </button>
             </div>
           </div>

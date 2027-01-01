@@ -11,9 +11,10 @@ import type {
   WorkOrder,
   WorkReportItem,
 } from '../../types/pm';
-import { canUserDo, DEFAULT_PREFS, formatDateTime, type UserLocalePrefs } from '../../i18n';
+import { canUserDo, DEFAULT_PREFS, formatDateTime, formatDigits, type UserLocalePrefs } from '../../i18n';
 import { getCurrentTehranDateTimeLocal } from '../../utils/jalali';
 import { JalaliDateTimePicker } from '../JalaliDatePicker';
+import { SectionActionFooter } from '../SectionActionFooter';
 import { SectionDataTools } from '../SectionDataTools';
 import { TreeBrowser } from '../TreeBrowser';
 
@@ -115,6 +116,7 @@ export function WorkReportsBody({
   const [wrWorkHours, setWrWorkHours] = useState<number>(1);
   const [wrActionTaken, setWrActionTaken] = useState('');
   const [wrNotes, setWrNotes] = useState('');
+  const [creatingReport, setCreatingReport] = useState(false);
 
   const reloadAll = async () => {
     const [repRes, emRes, notifRes] = await Promise.all([
@@ -168,24 +170,17 @@ export function WorkReportsBody({
     }
   };
 
-  useEffect(() => {
-    onRegisterSave(async () => {
-      if (tab === 'stop_resolution') {
-        if (!canResolveStop) {
-          onNotifyError('شما مجوز ثبت فرم پایان توقف را ندارید.');
-          return;
-        }
-        await handleSubmitStopResolution();
-        return;
-      }
-      if (!canCreateReport) {
-        onNotifyError('شما مجوز ثبت گزارش کار جدید را ندارید.');
-        return;
-      }
-      if (!wrTitle.trim()) {
-        onNotifyError('عنوان گزارش کار را وارد کنید.');
-        return;
-      }
+  const handleSubmitManualReport = async () => {
+    if (!canCreateReport) {
+      onNotifyError('شما مجوز ثبت گزارش کار جدید را ندارید.');
+      return;
+    }
+    if (!wrTitle.trim()) {
+      onNotifyError('عنوان گزارش کار را وارد کنید.');
+      return;
+    }
+    setCreatingReport(true);
+    try {
       await api.createWorkReport({
         asset_node_id: wrAssetId,
         report_type: wrType,
@@ -201,6 +196,24 @@ export function WorkReportsBody({
       await reloadAll();
       onDataMutated();
       onNotifySaved('گزارش کار جدید در پرونده شما ثبت شد.');
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت گزارش کار');
+    } finally {
+      setCreatingReport(false);
+    }
+  };
+
+  useEffect(() => {
+    onRegisterSave(async () => {
+      if (tab === 'stop_resolution') {
+        if (!canResolveStop) {
+          onNotifyError('شما مجوز ثبت فرم پایان توقف را ندارید.');
+          return;
+        }
+        await handleSubmitStopResolution();
+        return;
+      }
+      await handleSubmitManualReport();
     });
 
     onRegisterCancel(() => {
@@ -404,6 +417,17 @@ export function WorkReportsBody({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
             </label>
+
+            <SectionActionFooter
+              submitLabel="ثبت گزارش کار"
+              isSaving={creatingReport}
+              onSubmit={() => void handleSubmitManualReport()}
+              onCancel={() => {
+                setWrTitle('');
+                setWrActionTaken('');
+                setWrNotes('');
+              }}
+            />
           </div>
           )}
 
@@ -411,13 +435,13 @@ export function WorkReportsBody({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
               <div className="flex flex-wrap items-center gap-3 tabular-nums">
                 <span>
-                  تعداد گزارش‌ها: <strong>{visibleReports.length}</strong>
+                  تعداد گزارش‌ها: <strong>{formatDigits(visibleReports.length, prefs.digits)}</strong>
                 </span>
                 <span>
-                  مجموع ساعت کار: <strong className="font-mono-tabular">{totalWorkHours.toFixed(1)}</strong> ساعت
+                  مجموع ساعت کار: <strong className="font-mono-tabular">{formatDigits(totalWorkHours.toFixed(1), prefs.digits)}</strong> ساعت
                 </span>
                 <span>
-                  مجموع زمان توقف: <strong className="font-mono-tabular">{totalDowntimeMins}</strong> دقیقه
+                  مجموع زمان توقف: <strong className="font-mono-tabular">{formatDigits(totalDowntimeMins, prefs.digits)}</strong> دقیقه
                 </span>
               </div>
               <select
@@ -440,8 +464,13 @@ export function WorkReportsBody({
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">{wr.title}</div>
-                    <div className="text-slate-500 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono-tabular text-[11px] font-semibold">
+                        {wr.wo_number ? `سند ${wr.wo_number}` : `WR-${wr.id}`}
+                      </span>
+                      <span className="font-semibold text-sm text-slate-900 dark:text-slate-100">{wr.title}</span>
+                    </div>
+                    <div className="text-slate-500 dark:text-slate-400 mt-0.5">
                       انجام‌دهنده: <strong className="text-slate-800 dark:text-slate-200">{wr.personnel_name || '—'}</strong>
                       {wr.role_title ? ` (${wr.role_title})` : ''} · تجهیز: {wr.asset_name} (
                       <span className="font-mono-tabular">{wr.asset_code}</span>)
@@ -452,15 +481,15 @@ export function WorkReportsBody({
                       {REPORT_TYPE_LABELS[wr.report_type] ?? wr.report_type}
                     </span>
                     <div className="font-mono-tabular text-[11px] text-slate-500 dark:text-slate-400">
-                      مدت کار: {wr.work_hours} ساعت
-                      {wr.downtime_minutes > 0 ? ` · توقف: ${wr.downtime_minutes} دقیقه` : ''}
+                      مدت کار: {formatDigits(wr.work_hours, prefs.digits)} ساعت
+                      {wr.downtime_minutes > 0 ? ` · توقف: ${formatDigits(wr.downtime_minutes, prefs.digits)} دقیقه` : ''}
                     </div>
                   </div>
                 </div>
 
                 <div className="text-slate-500 dark:text-slate-400">
                   تخصص: <span className="text-slate-800 dark:text-slate-200 font-medium">{wr.discipline}</span>
-                  {wr.wo_number ? ` · دستور کار: ${wr.wo_number}` : ''}
+                  {wr.wo_number ? ` · شماره دستور کار: ${wr.wo_number}` : ''}
                 </div>
                 {wr.stop_reason && <div className="text-slate-600 dark:text-slate-300">علت توقف: {wr.stop_reason}</div>}
                 {wr.action_taken && (
@@ -638,14 +667,18 @@ export function WorkReportsBody({
             </label>
 
             {canResolveStop && (
-              <button
-                type="button"
-                disabled={resolving || openEms.length === 0}
-                onClick={() => void handleSubmitStopResolution()}
-                className="w-full py-2.5 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {resolving ? 'در حال ثبت پایان توقف...' : 'ثبت پایان توقف، بستن دستور کار و صدور گزارش کار'}
-              </button>
+              <SectionActionFooter
+                submitLabel="ثبت پایان توقف، بستن و صدور گزارش کار"
+                isSaving={resolving}
+                disabled={openEms.length === 0}
+                onSubmit={() => void handleSubmitStopResolution()}
+                onCancel={() => {
+                  setStopRootCause('');
+                  setStopActionTaken('');
+                  setStopNotes('');
+                  setStopParts([]);
+                }}
+              />
             )}
           </div>
         </div>

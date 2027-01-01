@@ -30,6 +30,7 @@ def build_em_body(params: dict[str, Any]) -> dict[str, Any]:
         "disciplines": [c for c in TECHNICAL_CATEGORIES if c != "سایر"],
         "attachments": StorageRepository.list_attachments(entity_type="em_log"),
         "custom_fields": IntegrationsRepository.list_custom_fields("em_log"),
+        "closure_settings": MaintenanceRepository.get_closure_settings(),
         "hide_parts_detail": hide_parts,
         "prefill_asset_id": params.get("asset_node_id"),
     }
@@ -38,11 +39,11 @@ def build_em_body(params: dict[str, Any]) -> dict[str, Any]:
 def register_em_form() -> None:
     FormBuilder.register(
         form_id="em_logs",
-        title="ثبت خرابی‌های اضطراری و گزارش توقفات (EM)",
-        subtitle="ثبت چندتخصصی خرابی با جلوگیری از تکرار، تگ خودکار شیفت حاضر/جایگزین و پیوست تصویر",
+        title="خرابی‌های اضطراری و گزارش توقفات (EM)",
+        subtitle="ثبت و پیگیری توقفات خط با شماره سند، ویرایش، ثبت پیشرفت و تایید سلسله‌مراتبی بستن",
         provider=build_em_body,
-        save_label="ثبت گزارش توقف (Save)",
-        cancel_label="انصراف (Cancel)",
+        save_label="ثبت تغییرات",
+        cancel_label="لغو تغییرات",
         supports_save=True,
         default_size="wide",
     )

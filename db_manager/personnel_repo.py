@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from config import ALL_PERMISSION_MODULES, ASSET_RESPONSIBILITY_ROLES, SESSION_DAYS_DEFAULT, SESSION_DAYS_REMEMBER
+from .archive_repo import ArchiveRepository
 from .connection import get_connection
 from .forensic_logger import log_event
 from .jalali_util import iso_to_jalali_str, normalize_to_iso_date
@@ -692,6 +693,12 @@ class PersonnelRepository:
                 "approve": bool(in_user_mods and r_mod.get("approve", can_appr)),
             }
 
+        # Auto-enable Archive view for approved operational users unless explicitly overridden
+        if "archive" in eff and not eff["archive"].get("view"):
+            op_mods = ("em_logs", "work_orders", "storekeeper", "spare_parts", "admin_affairs", "personnel_org", "personal_events", "work_reports")
+            if any(eff.get(om, {}).get("view") for om in op_mods):
+                eff["archive"]["view"] = True
+
         # Apply user-level and session-level overrides from DB
         pid = int(person_row["id"])
         ov_rows = conn.execute(
@@ -819,6 +826,19 @@ class PersonnelRepository:
                         str(item.get("notes") or "").strip(),
                     ),
                 )
+            ArchiveRepository.record_archive(
+                conn,
+                category="personnel_admin",
+                action_type="edited",
+                entity_type="permission_override",
+                entity_id=int(personnel_id),
+                doc_number=f"PERM-{personnel_id}",
+                title="به‌روزرسانی دسترسی‌های پرسنل",
+                summary=f"تغییر سطح دسترسی پرسنل #{personnel_id} ({len(overrides)} ماژول)",
+                actor_user=actor_user,
+                channel="form_edit",
+                details={"target_personnel_id": int(personnel_id), "modules_count": len(overrides)},
+            )
 
         log_event(
             "INFO",
@@ -923,6 +943,20 @@ class PersonnelRepository:
                 )
             updated = cls._get_person_by_id_conn(conn, person_id)
             assert updated is not None
+            ArchiveRepository.record_archive(
+                conn,
+                category="personnel_admin",
+                action_type="reviewed",
+                entity_type="personnel",
+                entity_id=person_id,
+                doc_number=str(updated.get("personnel_code") or ""),
+                title=f"بررسی ثبت‌نام کاربر: {updated.get('full_name') or ''}",
+                summary=f"{'تایید' if action != 'reject' else 'رد'} عضویت {updated.get('full_name') or ''}",
+                actor_user=approver_user,
+                channel="admin_review",
+                org_unit_id=updated.get("org_unit_id"),
+                details={"target_personnel_id": person_id, "action": action},
+            )
         log_event("INFO", "permissions", f"Approval action={action} for person={person_id}", user_id=int(approver_user["id"]))
         return updated
 
@@ -1167,6 +1201,20 @@ class PersonnelRepository:
                 ),
             )
             new_id = int(cur.lastrowid)
+            ArchiveRepository.record_archive(
+                conn,
+                category="leave_swap",
+                action_type="created",
+                entity_type="leave_swap",
+                entity_id=new_id,
+                doc_number=f"LS-{new_id}",
+                title=f"ثبت درخواست {'جابه‌جایی شیفت' if req_type == 'shift_swap' else 'مرخصی'}",
+                summary=f"ثبت درخواست {total_hours} ساعته از {iso_to_jalali_str(start_date)} تا {iso_to_jalali_str(end_date)}",
+                actor_user=actor_user,
+                channel="form_create",
+                details={"target_personnel_id": pid, "request_type": req_type, "total_hours": total_hours, "status": status},
+                event_date=start_date,
+            )
         log_event(
             "INFO",
             "shifts_leave",
@@ -1210,6 +1258,19 @@ class PersonnelRepository:
                 "UPDATE personnel_leave_swaps SET status = ?, approved_by = ? WHERE id = ?",
                 (status, int(actor_user["id"]) if actor_user else None, int(swap_id)),
             )
+            ArchiveRepository.record_archive(
+                conn,
+                category="leave_swap",
+                action_type="reviewed",
+                entity_type="leave_swap",
+                entity_id=int(swap_id),
+                doc_number=f"LS-{swap_id}",
+                title=f"بررسی درخواست مرخصی/جابه‌جایی #{swap_id}",
+                summary=f"تغییر وضعیت درخواست #{swap_id} به {status}",
+                actor_user=actor_user,
+                channel="admin_review",
+                details={"target_personnel_id": pid, "status": status},
+            )
         log_event(
             "INFO",
             "shifts_leave",
@@ -1224,10 +1285,26 @@ class PersonnelRepository:
         return {}
 
     @staticmethod
-    def delete_leave_swap(swap_id: int) -> bool:
+    def delete_leave_swap(swap_id: int, actor_user: dict[str, Any] | None = None) -> bool:
         with get_connection() as conn:
+            row = conn.execute("SELECT personnel_id, request_type FROM personnel_leave_swaps WHERE id = ?", (int(swap_id),)).fetchone()
             cur = conn.execute("DELETE FROM personnel_leave_swaps WHERE id = ?", (int(swap_id),))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+            if deleted and row:
+                ArchiveRepository.record_archive(
+                    conn,
+                    category="leave_swap",
+                    action_type="deleted",
+                    entity_type="leave_swap",
+                    entity_id=int(swap_id),
+                    doc_number=f"LS-{swap_id}",
+                    title=f"حذف درخواست #{swap_id}",
+                    summary="حذف درخواست مرخصی / جابه‌جایی شیفت",
+                    actor_user=actor_user,
+                    channel="form_edit",
+                    details={"target_personnel_id": row["personnel_id"], "request_type": row["request_type"]},
+                )
+            return deleted
 
     # ---------------- Organizational Structure Tree (org_units) ----------------
     @staticmethod
@@ -1462,7 +1539,7 @@ class PersonnelRepository:
             return [dict(r) for r in rows]
 
     @staticmethod
-    def save_shift(payload: dict[str, Any]) -> dict[str, Any]:
+    def save_shift(payload: dict[str, Any], actor_user: dict[str, Any] | None = None) -> dict[str, Any]:
         name = str(payload.get("name") or "").strip()
         if not name:
             raise ValueError("نام شیفت نمی‌تواند خالی باشد.")
@@ -1484,14 +1561,42 @@ class PersonnelRepository:
                     (name, start_time, end_time, notes),
                 )
                 target_id = int(cur.lastrowid)
+            ArchiveRepository.record_archive(
+                conn,
+                category="shifts",
+                action_type="edited" if shift_id else "created",
+                entity_type="shift",
+                entity_id=target_id,
+                doc_number=f"SH-{target_id}",
+                title=f"شیفت {name}",
+                summary=f"{'ویرایش' if shift_id else 'تعریف'} شیفت کاری «{name}» ({start_time} تا {end_time})",
+                actor_user=actor_user,
+                channel="form_edit" if shift_id else "form_create",
+                details={"name": name, "start_time": start_time, "end_time": end_time},
+            )
             row = conn.execute("SELECT * FROM shifts WHERE id = ?", (target_id,)).fetchone()
             return dict(row)
 
     @staticmethod
-    def delete_shift(shift_id: int) -> bool:
+    def delete_shift(shift_id: int, actor_user: dict[str, Any] | None = None) -> bool:
         with get_connection() as conn:
+            row = conn.execute("SELECT name FROM shifts WHERE id = ?", (shift_id,)).fetchone()
             cur = conn.execute("DELETE FROM shifts WHERE id = ?", (shift_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+            if deleted and row:
+                ArchiveRepository.record_archive(
+                    conn,
+                    category="shifts",
+                    action_type="deleted",
+                    entity_type="shift",
+                    entity_id=int(shift_id),
+                    doc_number=f"SH-{shift_id}",
+                    title=f"حذف شیفت {row['name']}",
+                    summary=f"شیفت «{row['name']}» حذف شد.",
+                    actor_user=actor_user,
+                    channel="form_edit",
+                )
+            return deleted
 
     # ---------------- Personnel ----------------
     @staticmethod
@@ -1852,12 +1957,31 @@ class PersonnelRepository:
 
             saved = cls._get_person_by_id_conn(conn, target_id)
             assert saved is not None
+            ArchiveRepository.record_archive(
+                conn,
+                category="personnel_admin",
+                action_type="edited" if person_id else "created",
+                entity_type="personnel",
+                entity_id=target_id,
+                doc_number=personnel_code,
+                title=f"{'ویرایش' if person_id else 'ثبت'} پرسنل: {first_name} {last_name}",
+                summary=f"{'به‌روزرسانی مشخصات، سمت یا شیفت' if person_id else 'ثبت پرسنل جدید'} {first_name} {last_name} ({personnel_code})",
+                actor_user=actor_user,
+                channel="form_edit" if person_id else "form_create",
+                org_unit_id=org_unit_id,
+                details={
+                    "target_personnel_id": target_id,
+                    "role_id": role_id,
+                    "shift_id": shift_id,
+                    "shift_code_id": shift_code_id,
+                },
+            )
             return saved
 
     @staticmethod
     def delete_person(person_id: int, actor_user: dict[str, Any] | None = None) -> bool:
         with get_connection() as conn:
-            row = conn.execute("SELECT is_developer FROM personnel WHERE id = ?", (person_id,)).fetchone()
+            row = conn.execute("SELECT first_name, last_name, personnel_code, org_unit_id, is_developer FROM personnel WHERE id = ?", (person_id,)).fetchone()
             if row and int(row["is_developer"] or 0) == 1:
                 raise ValueError("حساب اصلی توسعه‌دهنده قابل حذف نیست.")
             if actor_user:
@@ -1866,7 +1990,23 @@ class PersonnelRepository:
                 if not can_manage_person(actor_user, int(person_id), conn):
                     raise PermissionError("حذف پرسنل فقط برای زیرمجموعه‌های تحت مدیریت شما مجاز است.")
             cur = conn.execute("DELETE FROM personnel WHERE id = ?", (person_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+            if deleted and row:
+                ArchiveRepository.record_archive(
+                    conn,
+                    category="personnel_admin",
+                    action_type="deleted",
+                    entity_type="personnel",
+                    entity_id=int(person_id),
+                    doc_number=str(row["personnel_code"] or ""),
+                    title=f"حذف پرسنل: {row['first_name']} {row['last_name']}",
+                    summary=f"پرونده پرسنل {row['first_name']} {row['last_name']} حذف شد.",
+                    actor_user=actor_user,
+                    channel="form_edit",
+                    org_unit_id=row["org_unit_id"],
+                    details={"target_personnel_id": int(person_id)},
+                )
+            return deleted
 
     # ---------------- Permission Groups (گروه‌های دسترسی) ----------------
     @staticmethod
@@ -2375,3 +2515,111 @@ class PersonnelRepository:
                     raise PermissionError("حذف انتساب روی تجهیزات خارج از محدوده شما مجاز نیست.")
             cur = conn.execute("DELETE FROM asset_responsibilities WHERE id = ?", (resp_id,))
             return cur.rowcount > 0
+
+    @classmethod
+    def get_my_all_requests(cls, user: dict[str, Any]) -> dict[str, Any]:
+        """Return unified personal tracking view for all requests created by or assigned to the signed-in user."""
+        uid = int(user["id"])
+        with get_connection() as conn:
+            pr_rows = conn.execute(
+                """
+                SELECT pr.*,
+                       sp.part_code, sp.name AS part_name, sp.unit AS part_unit,
+                       a.name AS asset_name, a.code AS asset_code,
+                       wo.wo_number, wo.doc_number AS wo_doc_number, wo.title AS wo_title,
+                       wd.doc_number AS warehouse_doc_number,
+                       (deliv.first_name || ' ' || deliv.last_name) AS delivered_by_name
+                FROM part_requisitions pr
+                JOIN spare_parts sp ON sp.id = pr.spare_part_id
+                JOIN assets_tree a ON a.id = pr.asset_node_id
+                LEFT JOIN work_orders wo ON wo.id = pr.work_order_id
+                LEFT JOIN warehouse_documents wd ON wd.id = pr.warehouse_doc_id
+                LEFT JOIN personnel deliv ON deliv.id = pr.delivered_by
+                WHERE pr.requester_id = ?
+                ORDER BY pr.id DESC
+                """,
+                (uid,),
+            ).fetchall()
+            part_reqs: list[dict[str, Any]] = []
+            for r in pr_rows:
+                d = dict(r)
+                try:
+                    d["approval_steps"] = json.loads(d.pop("approval_steps_json", "[]") or "[]")
+                except (ValueError, TypeError):
+                    d["approval_steps"] = []
+                d["created_at_jalali"] = iso_to_jalali_str(d.get("created_at"), with_time=True)
+                d["delivered_at_jalali"] = iso_to_jalali_str(d.get("delivered_at"), with_time=True)
+                part_reqs.append(d)
+
+            pu_rows = conn.execute(
+                """
+                SELECT pu.*,
+                       wd.doc_number AS warehouse_doc_number,
+                       a.name AS asset_name, a.code AS asset_code,
+                       (recv.first_name || ' ' || recv.last_name) AS received_by_name
+                FROM purchase_requests pu
+                LEFT JOIN warehouse_documents wd ON wd.id = pu.warehouse_doc_id
+                LEFT JOIN assets_tree a ON a.id = pu.asset_node_id
+                LEFT JOIN personnel recv ON recv.id = pu.received_by
+                WHERE pu.requester_id = ?
+                ORDER BY pu.id DESC
+                """,
+                (uid,),
+            ).fetchall()
+            purchase_reqs: list[dict[str, Any]] = []
+            for r in pu_rows:
+                d = dict(r)
+                try:
+                    d["approval_steps"] = json.loads(d.pop("approval_steps_json", "[]") or "[]")
+                except (ValueError, TypeError):
+                    d["approval_steps"] = []
+                d["created_at_jalali"] = iso_to_jalali_str(d.get("created_at"), with_time=True)
+                d["received_at_jalali"] = iso_to_jalali_str(d.get("received_at"), with_time=True)
+                purchase_reqs.append(d)
+
+            ot_rows = conn.execute(
+                """
+                SELECT ot.*, wo.wo_number AS work_order_number,
+                       a.name AS asset_name, a.code AS asset_code,
+                       (appr.first_name || ' ' || appr.last_name) AS approved_by_name
+                FROM personnel_overtime ot
+                LEFT JOIN work_orders wo ON wo.id = ot.work_order_id
+                LEFT JOIN assets_tree a ON a.id = ot.asset_node_id
+                LEFT JOIN personnel appr ON appr.id = ot.approved_by
+                WHERE ot.personnel_id = ?
+                ORDER BY ot.overtime_date DESC, ot.id DESC
+                """,
+                (uid,),
+            ).fetchall()
+            overtime_items: list[dict[str, Any]] = []
+            for r in ot_rows:
+                d = dict(r)
+                d["overtime_date_jalali"] = iso_to_jalali_str(d.get("overtime_date"))
+                d["approved_at_jalali"] = iso_to_jalali_str(d.get("approved_at"), with_time=True)
+                d["created_at_jalali"] = iso_to_jalali_str(d.get("created_at"), with_time=True)
+                overtime_items.append(d)
+
+        leave_swaps = cls.list_leave_swaps(personnel_id=uid, actor_user=None)
+        delivered_parts = [x for x in part_reqs if x.get("status") == "delivered"]
+        pending_count = (
+            sum(1 for x in part_reqs if x.get("status") in ("pending", "in_approval", "ready_for_store"))
+            + sum(1 for x in purchase_reqs if x.get("status") in ("pending", "in_approval", "ready_for_receive"))
+            + sum(1 for x in leave_swaps if x.get("status") == "pending")
+            + sum(1 for x in overtime_items if x.get("status") == "pending")
+        )
+        return {
+            "part_requisitions": part_reqs,
+            "delivered_parts": delivered_parts,
+            "purchase_requests": purchase_reqs,
+            "leave_swaps": leave_swaps,
+            "overtime": overtime_items,
+            "summary": {
+                "total": len(part_reqs) + len(purchase_reqs) + len(leave_swaps) + len(overtime_items),
+                "pending": pending_count,
+                "part_requisitions_count": len(part_reqs),
+                "delivered_parts_count": len(delivered_parts),
+                "purchase_requests_count": len(purchase_reqs),
+                "leave_swaps_count": len(leave_swaps),
+                "overtime_count": len(overtime_items),
+            },
+        }

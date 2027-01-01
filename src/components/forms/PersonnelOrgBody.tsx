@@ -14,13 +14,9 @@ import type {
   PersonnelMember,
   ShiftCodeItem,
   ShiftItem,
-  ShiftRosterResponse,
-  ShiftSlot,
-  ShiftTypeItem,
   UserPermissions,
 } from '../../types/pm';
-import { getCurrentTehranDateIso, getCurrentTehranTimeHm } from '../../utils/jalali';
-import { JalaliDatePicker } from '../JalaliDatePicker';
+import { SectionActionFooter } from '../SectionActionFooter';
 import { SectionDataTools } from '../SectionDataTools';
 import { TreeBrowser } from '../TreeBrowser';
 
@@ -54,9 +50,9 @@ const APPROVER_MODE_LABELS: Array<{ key: ApprovalChainStep['approver_mode']; lab
 interface PersonnelOrgBodyProps {
   initialRoles: OrgRole[];
   initialShifts: ShiftItem[];
-  initialShiftTypes?: ShiftTypeItem[];
+  initialShiftTypes?: unknown[];
   initialShiftCodes?: ShiftCodeItem[];
-  initialRoster?: ShiftRosterResponse | null;
+  initialRoster?: unknown;
   disciplines?: string[];
   initialPersonnel: PersonnelMember[];
   initialPendingApprovals?: PersonnelMember[];
@@ -124,9 +120,7 @@ function flatAssetsToTree(flat: AssetNode[]): AssetNode[] {
 export function PersonnelOrgBody({
   initialRoles,
   initialShifts,
-  initialShiftTypes = [],
   initialShiftCodes = [],
-  initialRoster = null,
   disciplines = ['همه', 'برقی', 'مکانیکی', 'هیدرولیک', 'ابزار دقیق', 'تاسیسات', 'نرم‌افزار / PLC'],
   initialPersonnel,
   initialPendingApprovals = [],
@@ -163,14 +157,12 @@ export function PersonnelOrgBody({
     propAssetsTree && propAssetsTree.length > 0 ? propAssetsTree : flatAssetsToTree(assets);
 
   const [tab, setTab] = useState<
-    'org_tree' | 'approvals' | 'personnel' | 'permission_groups' | 'roles' | 'shifts' | 'responsibilities'
+    'org_tree' | 'approvals' | 'personnel' | 'permission_groups' | 'roles' | 'responsibilities'
   >(initialPendingApprovals.length > 0 && isApprover ? 'approvals' : 'org_tree');
 
   const [roles, setRoles] = useState<OrgRole[]>(initialRoles);
   const [shifts, setShifts] = useState<ShiftItem[]>(initialShifts);
-  const [shiftTypes, setShiftTypes] = useState<ShiftTypeItem[]>(initialShiftTypes);
   const [shiftCodes, setShiftCodes] = useState<ShiftCodeItem[]>(initialShiftCodes);
-  const [roster, setRoster] = useState<ShiftRosterResponse | null>(initialRoster);
   const [personnel, setPersonnel] = useState<PersonnelMember[]>(initialPersonnel);
   const [permissionGroups, setPermissionGroups] = useState<PermissionGroup[]>(initialPermissionGroups);
   const [orgUnitsTree, setOrgUnitsTree] = useState<OrgUnit[]>(initialOrgUnitsTree);
@@ -291,52 +283,6 @@ export function PersonnelOrgBody({
   const [quickRoleTitle, setQuickRoleTitle] = useState('');
   const [quickRoleRank, setQuickRoleRank] = useState<number>(5);
 
-  // Configurable Shift Type + Rotation Sequence State (clean empty defaults when zero shifts exist)
-  const [editShiftTypeId, setEditShiftTypeId] = useState<number | null>(
-    initialShiftTypes[0]?.id ?? null,
-  );
-  const [stName, setStName] = useState(initialShiftTypes[0]?.name ?? '');
-  const [stShiftCount, setStShiftCount] = useState<number>(initialShiftTypes[0]?.shift_count ?? 3);
-  const [stHoursPerShift, setStHoursPerShift] = useState<number>(initialShiftTypes[0]?.hours_per_shift ?? 8);
-  const [stCycleDays, setStCycleDays] = useState<number>(initialShiftTypes[0]?.cycle_days ?? 3);
-  const [stCycleStart, setStCycleStart] = useState<string>(
-    initialShiftTypes[0]?.cycle_start_date ?? getCurrentTehranDateIso(),
-  );
-  const [stNotes, setStNotes] = useState<string>(initialShiftTypes[0]?.notes ?? '');
-  const [stSlots, setStSlots] = useState<ShiftSlot[]>(initialShiftTypes[0]?.slots ?? []);
-  const [stCodes, setStCodes] = useState<Array<{ code: string; label: string }>>(
-    initialShiftTypes[0]?.codes?.map((c) => ({ code: c.code, label: c.label })) ?? [],
-  );
-  const [stRotationMap, setStRotationMap] = useState<Record<string, string>>(() => {
-    const m: Record<string, string> = {};
-    const first = initialShiftTypes[0];
-    if (first) {
-      const codeById: Record<number, string> = {};
-      first.codes.forEach((c) => {
-        codeById[c.id] = c.code;
-      });
-      first.rotation_entries.forEach((en) => {
-        const codeStr = en.code || (en.shift_code_id ? codeById[en.shift_code_id] : '');
-        if (codeStr) m[`${en.day_index}:${codeStr}`] = en.slot_key;
-      });
-    }
-    return m;
-  });
-
-  // Roster calculator controls
-  const [rosterDate, setRosterDate] = useState(getCurrentTehranDateIso);
-  const [rosterTime, setRosterTime] = useState(getCurrentTehranTimeHm);
-  const [rosterDays, setRosterDays] = useState<number>(7);
-  const [rosterOrgUnitId, setRosterOrgUnitId] = useState<string>('');
-  const [showLegacyShifts, setShowLegacyShifts] = useState(false);
-
-  // Legacy Shift Draft
-  const [editShiftId, setEditShiftId] = useState<number | null>(null);
-  const [shiftName, setShiftName] = useState('');
-  const [shiftStart, setShiftStart] = useState('07:00');
-  const [shiftEnd, setShiftEnd] = useState('15:00');
-  const [shiftNotes, setShiftNotes] = useState('');
-
   // Recovery Code Banner State (24h one-time password recovery token)
   const [recoveryBanner, setRecoveryBanner] = useState<{
     personnel_id: number;
@@ -369,25 +315,17 @@ export function PersonnelOrgBody({
   const pendingApprovals = personnel.filter((p) => p.approval_status === 'pending');
 
   const refreshAll = async () => {
-    const [rRes, sRes, stRes, scRes, pRes, respRes, ouRes, pgRes, rosterRes] = await Promise.all([
+    const [rRes, sRes, scRes, pRes, respRes, ouRes, pgRes] = await Promise.all([
       api.listRoles(),
       api.listShifts(),
-      api.listShiftTypes(),
       api.listShiftCodes(),
       api.listPersonnel(),
       api.listResponsibilities(undefined, false),
       api.listOrgUnits(),
       api.listPermissionGroups().catch(() => ({ items: [] as PermissionGroup[] })),
-      api.calculateShiftRoster({
-        date: rosterDate,
-        time: rosterTime,
-        days: rosterDays,
-        org_unit_id: rosterOrgUnitId || undefined,
-      }),
     ]);
     setRoles(rRes.items);
     setShifts(sRes.items);
-    setShiftTypes(stRes.items);
     setShiftCodes(scRes.items);
     setPersonnel(pRes.items);
     setResponsibilities(respRes.items);
@@ -397,7 +335,6 @@ export function PersonnelOrgBody({
     if (!applyTargetGroupId && pgRes.items[0]) {
       setApplyTargetGroupId(pgRes.items[0].id);
     }
-    setRoster(rosterRes);
     if (respAssetId) {
       const selRes = await api.listResponsibilities(respAssetId, true);
       setSelectedAssetResps(selRes.items);
@@ -437,59 +374,6 @@ export function PersonnelOrgBody({
         });
     }
   }, [respAssetId]);
-
-  const loadShiftTypeIntoEditor = (st: ShiftTypeItem) => {
-    setEditShiftTypeId(st.id);
-    setStName(st.name);
-    setStShiftCount(st.shift_count);
-    setStHoursPerShift(st.hours_per_shift);
-    setStCycleDays(st.cycle_days);
-    setStCycleStart(st.cycle_start_date);
-    setStNotes(st.notes || '');
-    setStSlots(st.slots);
-    setStCodes(st.codes.map((c) => ({ code: c.code, label: c.label })));
-    const codeById: Record<number, string> = {};
-    st.codes.forEach((c) => {
-      codeById[c.id] = c.code;
-    });
-    const nextMap: Record<string, string> = {};
-    st.rotation_entries.forEach((en) => {
-      const cstr = en.code || (en.shift_code_id ? codeById[en.shift_code_id] : '');
-      if (cstr) nextMap[`${en.day_index}:${cstr}`] = en.slot_key;
-    });
-    setStRotationMap(nextMap);
-  };
-
-  const applyPresetShiftCount = (count: number, hours: number) => {
-    setStShiftCount(count);
-    setStHoursPerShift(hours);
-    setStCycleDays(count);
-    const nextCodes = Array.from({ length: count }, (_, idx) => ({
-      code: `${count}${idx + 1}`,
-      label: `کد ${count}${idx + 1}`,
-    }));
-    setStCodes(nextCodes);
-    const nextSlots: ShiftSlot[] =
-      hours >= 12
-        ? [
-            { slot_key: 'day12', label: 'شیفت روزکار', start_time: '07:00', end_time: '19:00' },
-            { slot_key: 'night12', label: 'شیفت شب‌کار', start_time: '19:00', end_time: '07:00' },
-          ]
-        : [
-            { slot_key: 'morning', label: 'شیفت صبح', start_time: '07:00', end_time: '15:00' },
-            { slot_key: 'afternoon', label: 'شیفت عصر', start_time: '15:00', end_time: '23:00' },
-            { slot_key: 'night', label: 'شیفت شب', start_time: '23:00', end_time: '07:00' },
-          ];
-    setStSlots(nextSlots);
-    const rot: Record<string, string> = {};
-    for (let d = 0; d < count; d++) {
-      nextCodes.forEach((c, cIdx) => {
-        const pos = (cIdx + d) % count;
-        rot[`${d}:${c.code}`] = pos < nextSlots.length ? nextSlots[pos].slot_key : 'OFF';
-      });
-    }
-    setStRotationMap(rot);
-  };
 
   const startNewOrgUnit = (parentUnit: OrgUnit | null) => {
     setSelectedOrgUnit(parentUnit);
@@ -629,181 +513,174 @@ export function PersonnelOrgBody({
     setRoleDuties('');
   };
 
-  const resetShiftDraft = () => {
-    setEditShiftId(null);
-    setShiftName('');
-    setShiftStart('07:00');
-    setShiftEnd('15:00');
-    setShiftNotes('');
+  const saveOrgUnitDraft = async () => {
+    if (editOrgId && !canEdit) {
+      onNotifyError('شما مجوز ویرایش واحد سازمانی را ندارید.');
+      return;
+    }
+    if (!editOrgId && !canCreate) {
+      onNotifyError('شما مجوز ایجاد واحد سازمانی جدید را ندارید.');
+      return;
+    }
+    if (!orgName.trim()) {
+      onNotifyError('نام واحد / بخش سازمانی نمی‌تواند خالی باشد.');
+      return;
+    }
+    try {
+      const res = await api.saveOrgUnit({
+        id: editOrgId ?? undefined,
+        name: orgName.trim(),
+        code: orgCode.trim(),
+        division: orgDivision,
+        parent_id: orgParentId ? Number(orgParentId) : null,
+        manager_role_id: orgManagerRoleId ? Number(orgManagerRoleId) : null,
+        description: orgDesc.trim(),
+      });
+      await refreshAll();
+      loadOrgUnitIntoDraft(res.item);
+      onDataMutated();
+      onNotifySaved(editOrgId ? 'واحد سازمانی ویرایش شد.' : 'واحد سازمانی جدید در درخت اضافه شد.');
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ذخیره واحد سازمانی');
+    }
+  };
+
+  const savePersonnelDraft = async () => {
+    if (editPersonId && !canEdit) {
+      onNotifyError('شما مجوز ویرایش اطلاعات پرسنل را ندارید.');
+      return;
+    }
+    if (!editPersonId && !canCreate) {
+      onNotifyError('شما مجوز ثبت پرسنل جدید را ندارید.');
+      return;
+    }
+    if (!firstName.trim() || !lastName.trim() || !personnelCode.trim()) {
+      onNotifyError('نام، نام خانوادگی و شماره پرسنلی الزامی هستند.');
+      return;
+    }
+    try {
+      await api.savePersonnel({
+        id: editPersonId,
+        first_name: firstName,
+        last_name: lastName,
+        personnel_code: personnelCode.trim(),
+        role_id: roleId ? Number(roleId) : null,
+        shift_id: shiftId ? Number(shiftId) : null,
+        shift_code_id: shiftCodeId ? Number(shiftCodeId) : null,
+        org_unit_id: personOrgUnitId ? Number(personOrgUnitId) : null,
+        supervisor_id: supervisorId ? Number(supervisorId) : null,
+        permission_group_id: personPermGroupId ? Number(personPermGroupId) : null,
+        discipline_scope: disciplineScope,
+        scoped_org_unit_ids: scopedOrgUnitIds,
+        scoped_asset_ids: scopedAssetIds,
+        approval_chain: personApprovalChain.map((s, idx) => ({ ...s, order: idx + 1 })),
+        hide_parts_detail: hidePartsDetail,
+        responsibilities: personDuties,
+        phone,
+        enable_login: enableLogin,
+        username: enableLogin ? personnelCode.trim() : null,
+        password: password || undefined,
+        permissions: perms,
+        is_active: isActive,
+      });
+      resetPersonDraft();
+      await refreshAll();
+      onDataMutated();
+      onNotifySaved(editPersonId ? 'اطلاعات پرسنل و دسترسی‌های بخشی/تخصصی ویرایش شد.' : 'پرسنل جدید ثبت شد.');
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ذخیره اطلاعات پرسنل');
+    }
+  };
+
+  const saveGroupDraft = async () => {
+    if (editGroupId && !canEdit) {
+      onNotifyError('شما مجوز ویرایش گروه دسترسی را ندارید.');
+      return;
+    }
+    if (!editGroupId && !canCreate) {
+      onNotifyError('شما مجوز ایجاد گروه دسترسی جدید را ندارید.');
+      return;
+    }
+    if (!grpName.trim()) {
+      onNotifyError('نام گروه دسترسی را وارد کنید.');
+      return;
+    }
+    try {
+      const saved = await api.savePermissionGroup(buildGroupPayload());
+      await refreshAll();
+      loadGroupIntoDraft(saved.item);
+      setApplyTargetGroupId(saved.item.id);
+      onDataMutated();
+      onNotifySaved(`گروه دسترسی «${saved.item.name}» ذخیره شد.`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ذخیره گروه دسترسی');
+    }
+  };
+
+  const saveRoleDraft = async () => {
+    if ((editRoleId && !canEdit) || (!editRoleId && !canCreate)) {
+      onNotifyError('شما مجوز ثبت یا ویرایش سمت سازمانی را ندارید.');
+      return;
+    }
+    if (!roleTitle.trim()) {
+      onNotifyError('عنوان سمت سازمانی را وارد کنید.');
+      return;
+    }
+    try {
+      await api.saveRole({
+        id: editRoleId ?? undefined,
+        title: roleTitle,
+        hierarchy_rank: roleRank,
+        parent_role_id: parentRoleId ? Number(parentRoleId) : null,
+        default_duties: roleDuties,
+      });
+      resetRoleDraft();
+      await refreshAll();
+      onNotifySaved('سمت سازمانی در سلسله‌مراتب ذخیره شد.');
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ذخیره سمت');
+    }
+  };
+
+  const saveResponsibilityDraft = async () => {
+    if (!canCreate && !canEdit) {
+      onNotifyError('شما مجوز انتساب مسئولیت به تجهیزات را ندارید.');
+      return;
+    }
+    if (!respTitle.trim()) {
+      onNotifyError('عنوان وظیفه / مسئولیت روی تجهیز را وارد کنید.');
+      return;
+    }
+    try {
+      await api.addResponsibility({
+        asset_node_id: respAssetId,
+        personnel_id: respPersonId,
+        responsibility_role: respRole,
+        responsibility_title: respTitle,
+        notes: respNotes,
+      });
+      setRespTitle('');
+      setRespNotes('');
+      await refreshAll();
+      onDataMutated();
+      onNotifySaved('مسئولیت فرد به گره انتخاب‌شده متصل و به زیرمجموعه‌ها نیز به ارث برده شد.');
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت مسئولیت تجهیز');
+    }
   };
 
   useEffect(() => {
     onRegisterSave(async () => {
       if (tab === 'org_tree') {
-        if (editOrgId && !canEdit) {
-          onNotifyError('شما مجوز ویرایش واحد سازمانی را ندارید.');
-          return;
-        }
-        if (!editOrgId && !canCreate) {
-          onNotifyError('شما مجوز ایجاد واحد سازمانی جدید را ندارید.');
-          return;
-        }
-        if (!orgName.trim()) {
-          onNotifyError('نام واحد / بخش سازمانی نمی‌تواند خالی باشد.');
-          return;
-        }
-        const res = await api.saveOrgUnit({
-          id: editOrgId ?? undefined,
-          name: orgName.trim(),
-          code: orgCode.trim(),
-          division: orgDivision,
-          parent_id: orgParentId ? Number(orgParentId) : null,
-          manager_role_id: orgManagerRoleId ? Number(orgManagerRoleId) : null,
-          description: orgDesc.trim(),
-        });
-        await refreshAll();
-        loadOrgUnitIntoDraft(res.item);
-        onDataMutated();
-        onNotifySaved(editOrgId ? 'واحد سازمانی ویرایش شد.' : 'واحد سازمانی جدید در درخت اضافه شد.');
+        await saveOrgUnitDraft();
       } else if (tab === 'personnel') {
-        if (editPersonId && !canEdit) {
-          onNotifyError('شما مجوز ویرایش اطلاعات پرسنل را ندارید.');
-          return;
-        }
-        if (!editPersonId && !canCreate) {
-          onNotifyError('شما مجوز ثبت پرسنل جدید را ندارید.');
-          return;
-        }
-        if (!firstName.trim() || !lastName.trim() || !personnelCode.trim()) {
-          onNotifyError('نام، نام خانوادگی و شماره پرسنلی الزامی هستند.');
-          return;
-        }
-        await api.savePersonnel({
-          id: editPersonId,
-          first_name: firstName,
-          last_name: lastName,
-          personnel_code: personnelCode.trim(),
-          role_id: roleId ? Number(roleId) : null,
-          shift_id: shiftId ? Number(shiftId) : null,
-          shift_code_id: shiftCodeId ? Number(shiftCodeId) : null,
-          org_unit_id: personOrgUnitId ? Number(personOrgUnitId) : null,
-          supervisor_id: supervisorId ? Number(supervisorId) : null,
-          permission_group_id: personPermGroupId ? Number(personPermGroupId) : null,
-          discipline_scope: disciplineScope,
-          scoped_org_unit_ids: scopedOrgUnitIds,
-          scoped_asset_ids: scopedAssetIds,
-          approval_chain: personApprovalChain.map((s, idx) => ({ ...s, order: idx + 1 })),
-          hide_parts_detail: hidePartsDetail,
-          responsibilities: personDuties,
-          phone,
-          enable_login: enableLogin,
-          username: enableLogin ? personnelCode.trim() : null,
-          password: password || undefined,
-          permissions: perms,
-          is_active: isActive,
-        });
-        resetPersonDraft();
-        await refreshAll();
-        onDataMutated();
-        onNotifySaved(editPersonId ? 'اطلاعات پرسنل و دسترسی‌های بخشی/تخصصی ویرایش شد.' : 'پرسنل جدید ثبت شد.');
+        await savePersonnelDraft();
       } else if (tab === 'permission_groups') {
-        if (editGroupId && !canEdit) {
-          onNotifyError('شما مجوز ویرایش گروه دسترسی را ندارید.');
-          return;
-        }
-        if (!editGroupId && !canCreate) {
-          onNotifyError('شما مجوز ایجاد گروه دسترسی جدید را ندارید.');
-          return;
-        }
-        if (!grpName.trim()) {
-          onNotifyError('نام گروه دسترسی را وارد کنید.');
-          return;
-        }
-        const saved = await api.savePermissionGroup(buildGroupPayload());
-        await refreshAll();
-        loadGroupIntoDraft(saved.item);
-        setApplyTargetGroupId(saved.item.id);
-        onDataMutated();
-        onNotifySaved(`گروه دسترسی «${saved.item.name}» ذخیره شد.`);
+        await saveGroupDraft();
       } else if (tab === 'roles') {
-        if ((editRoleId && !canEdit) || (!editRoleId && !canCreate)) {
-          onNotifyError('شما مجوز ثبت یا ویرایش سمت سازمانی را ندارید.');
-          return;
-        }
-        if (!roleTitle.trim()) {
-          onNotifyError('عنوان سمت سازمانی را وارد کنید.');
-          return;
-        }
-        await api.saveRole({
-          id: editRoleId ?? undefined,
-          title: roleTitle,
-          hierarchy_rank: roleRank,
-          parent_role_id: parentRoleId ? Number(parentRoleId) : null,
-          default_duties: roleDuties,
-        });
-        resetRoleDraft();
-        await refreshAll();
-        onNotifySaved('سمت سازمانی در سلسله‌مراتب ذخیره شد.');
-      } else if (tab === 'shifts') {
-        if (!canCreate && !canEdit) {
-          onNotifyError('شما مجوز ثبت یا ویرایش سیستم شیفت را ندارید.');
-          return;
-        }
-        if (!stName.trim()) {
-          onNotifyError('نام سیستم شیفت را وارد کنید.');
-          return;
-        }
-        if (stSlots.length === 0 || stCodes.length === 0) {
-          onNotifyError('حداقل یک نوبت ساعتی و یک کد شیفت را از صفر تعریف یا از الگوهای آماده انتخاب کنید.');
-          return;
-        }
-        const entries: Array<{ day_index: number; code: string; slot_key: string }> = [];
-        for (let d = 0; d < stCycleDays; d++) {
-          for (const c of stCodes) {
-            if (!c.code.trim()) continue;
-            entries.push({
-              day_index: d,
-              code: c.code.trim(),
-              slot_key: stRotationMap[`${d}:${c.code.trim()}`] || 'OFF',
-            });
-          }
-        }
-        const saved = await api.saveShiftType({
-          id: editShiftTypeId ?? undefined,
-          name: stName.trim(),
-          shift_count: stShiftCount,
-          hours_per_shift: stHoursPerShift,
-          cycle_days: stCycleDays,
-          cycle_start_date: stCycleStart,
-          notes: stNotes.trim(),
-          slots: stSlots,
-          codes: stCodes.filter((c) => c.code.trim()),
-          rotation_entries: entries,
-        });
-        await refreshAll();
-        loadShiftTypeIntoEditor(saved.item);
-        onNotifySaved('سیستم شیفت، کدها و جدول چرخه نوبت‌کاری ذخیره و محاسبه‌گر به‌روز شد.');
+        await saveRoleDraft();
       } else if (tab === 'responsibilities') {
-        if (!canCreate && !canEdit) {
-          onNotifyError('شما مجوز انتساب مسئولیت به تجهیزات را ندارید.');
-          return;
-        }
-        if (!respTitle.trim()) {
-          onNotifyError('عنوان وظیفه / مسئولیت روی تجهیز را وارد کنید.');
-          return;
-        }
-        await api.addResponsibility({
-          asset_node_id: respAssetId,
-          personnel_id: respPersonId,
-          responsibility_role: respRole,
-          responsibility_title: respTitle,
-          notes: respNotes,
-        });
-        setRespTitle('');
-        setRespNotes('');
-        await refreshAll();
-        onDataMutated();
-        onNotifySaved('مسئولیت فرد به گره انتخاب‌شده متصل و به زیرمجموعه‌ها نیز به ارث برده شد.');
+        await saveResponsibilityDraft();
       }
     });
 
@@ -814,7 +691,6 @@ export function PersonnelOrgBody({
       } else if (tab === 'personnel') resetPersonDraft();
       else if (tab === 'permission_groups') resetGroupDraft();
       else if (tab === 'roles') resetRoleDraft();
-      else if (tab === 'shifts' && shiftTypes[0]) loadShiftTypeIntoEditor(shiftTypes[0]);
       else {
         setRespTitle('');
         setRespNotes('');
@@ -869,16 +745,6 @@ export function PersonnelOrgBody({
     roleRank,
     parentRoleId,
     roleDuties,
-    editShiftTypeId,
-    stName,
-    stShiftCount,
-    stHoursPerShift,
-    stCycleDays,
-    stCycleStart,
-    stNotes,
-    stSlots,
-    stCodes,
-    stRotationMap,
     respAssetId,
     respPersonId,
     respRole,
@@ -1026,7 +892,6 @@ export function PersonnelOrgBody({
           { id: 'personnel', label: `پرسنل و دسترسی ورود (${personnel.length})` },
           { id: 'permission_groups', label: `ایجاد دسترسی‌های گروهی (${permissionGroups.length})` },
           { id: 'roles', label: `سمت‌ها و مشاغل (${availableRoles.length})` },
-          { id: 'shifts', label: `شیفت‌ها و کدهای نوبت‌کاری (${shiftTypes.length})` },
           { id: 'responsibilities', label: `اتصال به تجهیزات و توارث (${responsibilities.length})` },
         ].map((t) => (
           <button
@@ -1224,6 +1089,15 @@ export function PersonnelOrgBody({
                 className="w-full px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
             </label>
+
+            <SectionActionFooter
+              submitLabel={editOrgId ? 'ثبت تغییرات واحد' : 'ثبت واحد سازمانی'}
+              onSubmit={() => void saveOrgUnitDraft()}
+              onCancel={() => {
+                if (selectedOrgUnit) loadOrgUnitIntoDraft(selectedOrgUnit);
+                else startNewOrgUnit(null);
+              }}
+            />
           </div>
           )}
         </div>
@@ -1711,6 +1585,9 @@ export function PersonnelOrgBody({
                 </select>
               </label>
             </div>
+            <div className="text-[11px] text-slate-500">
+              انتصاب سمت و شیفت کاری پرسنل توسط مدیران و سرپرستان در اینجا ثبت می‌شود؛ تعریف ساختار و ساعات شیفت‌ها در فرم «امور اداری» قرار دارد.
+            </div>
 
             {/* Scoped Asset + Org Unit Access & Permission Group & Approval Chain */}
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 space-y-2.5">
@@ -2157,6 +2034,12 @@ export function PersonnelOrgBody({
                   )}
                 </div>
               )}
+
+              <SectionActionFooter
+                submitLabel={editPersonId ? 'ثبت تغییرات پرسنل' : 'ثبت پرسنل جدید'}
+                onSubmit={() => void savePersonnelDraft()}
+                onCancel={() => resetPersonDraft()}
+              />
             </div>
           </div>
           )}
@@ -2393,32 +2276,11 @@ export function PersonnelOrgBody({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
             </label>
-            <button
-              type="button"
-              onClick={async () => {
-                if (!roleTitle.trim()) {
-                  onNotifyError('عنوان سمت / شغل را وارد کنید.');
-                  return;
-                }
-                try {
-                  await api.saveRole({
-                    id: editRoleId ?? undefined,
-                    title: roleTitle,
-                    hierarchy_rank: roleRank,
-                    parent_role_id: parentRoleId ? Number(parentRoleId) : null,
-                    default_duties: roleDuties,
-                  });
-                  resetRoleDraft();
-                  await refreshAll();
-                  onNotifySaved('سمت / شغل جدید در لیست ذخیره شد.');
-                } catch (err) {
-                  onNotifyError(err instanceof Error ? err.message : 'خطا در ذخیره سمت');
-                }
-              }}
-              className="w-full py-2 px-3 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold cursor-pointer"
-            >
-              {editRoleId ? 'به‌روزرسانی سمت / شغل' : '+ افزودن به لیست سمت‌ها و مشاغل'}
-            </button>
+            <SectionActionFooter
+              submitLabel={editRoleId ? 'ثبت تغییرات سمت / شغل' : 'ثبت سمت / شغل جدید'}
+              onSubmit={() => void saveRoleDraft()}
+              onCancel={() => resetRoleDraft()}
+            />
           </div>
           )}
 
@@ -2472,506 +2334,6 @@ export function PersonnelOrgBody({
                 </div>
               </div>
             ))}
-          </div>
-        </div>
-      )}
-
-      {/* TAB 5: Configurable Shift Types, Numeric Codes, Global Rotation Sequence & Roster Calculator */}
-      {tab === 'shifts' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Left: Shift System Builder (Build from Scratch) */}
-            {(canCreate || canEdit) && (
-            <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-                <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                  تعریف سیستم شیفت، کدهای شیفت و جدول توالی چرخه (ساخت از صفر)
-                </h4>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => applyPresetShiftCount(3, 8)}
-                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] cursor-pointer"
-                  >
-                    الگوی ۳ شیفت ۸ساعته
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyPresetShiftCount(4, 12)}
-                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] cursor-pointer"
-                  >
-                    الگوی ۴ شیفت ۱۲ساعته
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyPresetShiftCount(4, 8)}
-                    className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] cursor-pointer"
-                  >
-                    الگوی ۴ شیفت ۸ساعته
-                  </button>
-                </div>
-              </div>
-
-              {/* Saved Shift Types Selector */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                {shiftTypes.map((st) => (
-                  <div key={st.id} className="inline-flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => loadShiftTypeIntoEditor(st)}
-                      className={`px-2.5 py-1 rounded-md border text-[11px] cursor-pointer ${
-                        editShiftTypeId === st.id
-                          ? 'border-blue-600 bg-blue-700 text-white'
-                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'
-                      }`}
-                    >
-                      {st.name}
-                    </button>
-                    {canDelete && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await api.deleteShiftType(st.id);
-                          setEditShiftTypeId(null);
-                          setStName('');
-                          setStSlots([]);
-                          setStCodes([]);
-                          setStRotationMap({});
-                          await refreshAll();
-                          onNotifySaved(`سیستم شیفت «${st.name}» حذف شد.`);
-                        }}
-                        title="حذف سیستم شیفت"
-                        className="px-1.5 py-1 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 text-[11px] cursor-pointer"
-                      >
-                        ×
-                      </button>
-                    )}
-                  </div>
-                ))}
-                {canCreate && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditShiftTypeId(null);
-                      setStName('');
-                      setStShiftCount(3);
-                      setStHoursPerShift(8);
-                      setStCycleDays(3);
-                      setStCycleStart(getCurrentTehranDateIso());
-                      setStNotes('');
-                      setStSlots([]);
-                      setStCodes([]);
-                      setStRotationMap({});
-                    }}
-                    className="px-2.5 py-1 rounded-md border border-dashed border-blue-500 text-blue-700 dark:text-blue-400 text-[11px] cursor-pointer"
-                  >
-                    + ایجاد سیستم شیفت جدید از صفر
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <label className="block space-y-1 col-span-2">
-                  <span>عنوان سیستم شیفت *</span>
-                  <input
-                    type="text"
-                    value={stName}
-                    onChange={(e) => setStName(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span>تعداد کدهای شیفت</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={12}
-                    value={stShiftCount}
-                    onChange={(e) => setStShiftCount(Math.max(1, Number(e.target.value) || 3))}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span>ساعت هر شیفت</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={24}
-                    step={0.5}
-                    value={stHoursPerShift}
-                    onChange={(e) => setStHoursPerShift(Math.max(1, Number(e.target.value) || 8))}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                  />
-                </label>
-                <div className="block space-y-1 col-span-2">
-                  <span>تاریخ شروع شمارش چرخه</span>
-                  <JalaliDatePicker value={stCycleStart} onChange={setStCycleStart} prefs={prefs} />
-                </div>
-                <label className="block space-y-1 col-span-2">
-                  <span>طول دوره چرخه (تعداد روز)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={31}
-                    value={stCycleDays}
-                    onChange={(e) => setStCycleDays(Math.max(1, Math.min(31, Number(e.target.value) || 4)))}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                  />
-                </label>
-              </div>
-
-              {/* Editable Time Slots */}
-              <div className="space-y-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">بازه ساعتی نوبت‌ها (مثلاً صبح/عصر/شب یا ۱۲ ساعته):</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setStSlots((prev) => [
-                        ...prev,
-                        { slot_key: `slot_${prev.length + 1}`, label: `نوبت ${prev.length + 1}`, start_time: '07:00', end_time: '15:00' },
-                      ])
-                    }
-                    className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                  >
-                    + افزودن نوبت ساعتی
-                  </button>
-                </div>
-                <div className="space-y-1">
-                  {stSlots.map((sl, idx) => (
-                    <div key={`${sl.slot_key}-${idx}`} className="grid grid-cols-12 gap-1.5 items-center">
-                      <input
-                        type="text"
-                        value={sl.label}
-                        onChange={(e) =>
-                          setStSlots((prev) => prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))
-                        }
-                        className="col-span-5 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
-                      />
-                      <input
-                        type="time"
-                        value={sl.start_time}
-                        onChange={(e) =>
-                          setStSlots((prev) => prev.map((x, i) => (i === idx ? { ...x, start_time: e.target.value } : x)))
-                        }
-                        className="col-span-3 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                      />
-                      <input
-                        type="time"
-                        value={sl.end_time}
-                        onChange={(e) =>
-                          setStSlots((prev) => prev.map((x, i) => (i === idx ? { ...x, end_time: e.target.value } : x)))
-                        }
-                        className="col-span-3 px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setStSlots((prev) => prev.filter((_, i) => i !== idx))}
-                        className="col-span-1 text-red-700 text-center cursor-pointer"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Editable Numeric Shift Codes */}
-              <div className="space-y-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">کدهای عددی شیفت (مثلاً ۳۱-۳۳ یا ۴۱-۴۴):</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setStCodes((prev) => [...prev, { code: `${stShiftCount}${prev.length + 1}`, label: `کد جدید` }])
-                    }
-                    className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                  >
-                    + افزودن کد
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                  {stCodes.map((c, idx) => (
-                    <div key={idx} className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        value={c.code}
-                        onChange={(e) =>
-                          setStCodes((prev) => prev.map((x, i) => (i === idx ? { ...x, code: e.target.value, label: `کد ${e.target.value}` } : x)))
-                        }
-                        className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular text-center"
-                      />
-                      {stCodes.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => setStCodes((prev) => prev.filter((_, i) => i !== idx))}
-                          className="text-red-700 cursor-pointer"
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Rotation Sequence Table Grid */}
-              <div className="space-y-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
-                <div className="font-semibold">جدول توالی چرخه (هر روز کدام کد در کدام نوبت یا OFF است):</div>
-                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                  <table className="w-full text-[11px]">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                        <th className="py-1.5 px-2 text-right">روز چرخه</th>
-                        {stCodes.map((c, idx) => (
-                          <th key={idx} className="py-1.5 px-2 text-center font-mono-tabular">
-                            کد {c.code}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {Array.from({ length: stCycleDays }, (_, dIdx) => (
-                        <tr key={dIdx}>
-                          <td className="py-1 px-2 font-mono-tabular font-medium whitespace-nowrap">
-                            روز {dIdx + 1}
-                          </td>
-                          {stCodes.map((c, cIdx) => {
-                            const key = `${dIdx}:${c.code}`;
-                            const val = stRotationMap[key] || 'OFF';
-                            return (
-                              <td key={cIdx} className="py-1 px-1">
-                                <select
-                                  value={val}
-                                  onChange={(e) =>
-                                    setStRotationMap((prev) => ({ ...prev, [key]: e.target.value }))
-                                  }
-                                  className="w-full px-1 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950"
-                                >
-                                  <option value="OFF">استراحت (OFF)</option>
-                                  {stSlots.map((sl) => (
-                                    <option key={sl.slot_key} value={sl.slot_key}>
-                                      {sl.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-            )}
-
-            {/* Right: Shift Forecast & On-Duty Calculator */}
-            <div className={`${canCreate || canEdit ? 'lg:col-span-6' : 'lg:col-span-12'} space-y-3`}>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-                  <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                    محاسبه خودکار مسئولین و پرسنل شیفت‌های آینده
-                  </h4>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRosterDate(getCurrentTehranDateIso());
-                        setRosterTime(getCurrentTehranTimeHm());
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-medium cursor-pointer"
-                    >
-                      هم‌اکنون
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const next = await api.calculateShiftRoster({
-                          date: rosterDate,
-                          time: rosterTime,
-                          days: rosterDays,
-                          org_unit_id: rosterOrgUnitId || undefined,
-                        });
-                        setRoster(next);
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
-                    >
-                      محاسبه برنامه شیفت
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <div className="block space-y-1">
-                    <span>تاریخ شروع</span>
-                    <JalaliDatePicker value={rosterDate} onChange={setRosterDate} prefs={prefs} />
-                  </div>
-                  <label className="block space-y-1">
-                    <span>ساعت بررسی</span>
-                    <input
-                      type="time"
-                      value={rosterTime}
-                      onChange={(e) => setRosterTime(e.target.value)}
-                      className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-tabular"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span>تعداد روز آینده</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={rosterDays}
-                      onChange={(e) => setRosterDays(Math.max(1, Math.min(31, Number(e.target.value) || 7)))}
-                      className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-tabular"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span>فیلتر واحد</span>
-                    <select
-                      value={rosterOrgUnitId}
-                      onChange={(e) => setRosterOrgUnitId(e.target.value)}
-                      className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                    >
-                      <option value="">همه واحدها</option>
-                      {orgUnitsFlat.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                {/* On Duty Now Box */}
-                {roster && (
-                  <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-1.5">
-                    <div className="font-semibold text-emerald-900 dark:text-emerald-200">
-                      افراد حاضر در تاریخ{' '}
-                      <span className="font-mono-tabular">{formatDate(roster.reference_date, prefs)}</span> ساعت{' '}
-                      <span className="font-mono-tabular">{roster.reference_time}</span> ({roster.on_duty_now.length} نفر):
-                    </div>
-                    {roster.on_duty_now.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {roster.on_duty_now.map((p) => (
-                          <span
-                            key={`${p.id}-${p.shift_code}`}
-                            className="px-2 py-1 rounded border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 text-[11px]"
-                          >
-                            {p.full_name} · کد {p.shift_code} ({p.slot_label} · {p.discipline_scope})
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-slate-500">پرسنلی با کد شیفت فعال در این ساعت یافت نشد.</div>
-                    )}
-                  </div>
-                )}
-
-                {/* Calendar Preview */}
-                {roster && (
-                  <div className="space-y-2 max-h-96 overflow-y-auto">
-                    {roster.calendar.map((day) => (
-                      <div
-                        key={day.date}
-                        className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 space-y-1.5"
-                      >
-                        <div className="font-semibold text-slate-800 dark:text-slate-100">
-                          {day.weekday} · <span className="font-mono-tabular">{formatDate(day.date, prefs)}</span>
-                        </div>
-                        {day.shift_types.map((stDay) => (
-                          <div key={stDay.shift_type_id} className="text-[11px] space-y-1 pr-2 border-r-2 border-slate-200 dark:border-slate-700">
-                            <div className="text-slate-500 dark:text-slate-400">
-                              {stDay.shift_type_name} (روز {stDay.cycle_day_number} از {stDay.cycle_days})
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-                              {stDay.slots.map((sl) => (
-                                <div key={sl.slot_key} className="rounded bg-slate-50 dark:bg-slate-950/50 px-2 py-1">
-                                  <span className="font-medium">{sl.label}</span>{' '}
-                                  <span className="font-mono-tabular text-slate-400">
-                                    ({sl.start_time}-{sl.end_time}):
-                                  </span>{' '}
-                                  {sl.assigned_codes.length > 0
-                                    ? sl.assigned_codes
-                                        .map(
-                                          (ac) =>
-                                            `کد ${ac.code}${ac.personnel.length ? ` [${ac.personnel.map((x) => x.full_name).join('، ')}]` : ''}`,
-                                        )
-                                        .join(' | ')
-                                    : '—'}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Legacy Fixed Shifts Accordion */}
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
-                <button
-                  type="button"
-                  onClick={() => setShowLegacyShifts((v) => !v)}
-                  className="w-full flex items-center justify-between font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
-                >
-                  <span>شیفت‌های ثابت پایه ({shifts.length})</span>
-                  <span className="text-blue-700 dark:text-blue-400">{showLegacyShifts ? 'بستن' : 'نمایش'}</span>
-                </button>
-                {showLegacyShifts && (
-                  <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                    <div className="grid grid-cols-4 gap-1.5">
-                      <input
-                        type="text"
-                        value={shiftName}
-                        onChange={(e) => setShiftName(e.target.value)}
-                        placeholder="نام شیفت ثابت..."
-                        className="col-span-2 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                      />
-                      <input
-                        type="time"
-                        value={shiftStart}
-                        onChange={(e) => setShiftStart(e.target.value)}
-                        className="px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-tabular"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (!shiftName.trim()) return;
-                          await api.saveShift({ id: editShiftId ?? undefined, name: shiftName, start_time: shiftStart, end_time: shiftEnd, notes: shiftNotes });
-                          resetShiftDraft();
-                          await refreshAll();
-                        }}
-                        className="px-2 py-1 rounded bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 cursor-pointer"
-                      >
-                        افزودن
-                      </button>
-                    </div>
-                    {shifts.map((s) => (
-                      <div key={s.id} className="flex items-center justify-between text-[11px]">
-                        <span>
-                          {s.name} ({s.start_time}-{s.end_time})
-                        </span>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await api.deleteShift(s.id);
-                            await refreshAll();
-                          }}
-                          className="text-red-700 cursor-pointer"
-                        >
-                          حذف
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
           </div>
         </div>
       )}
@@ -3268,28 +2630,11 @@ export function PersonnelOrgBody({
                 ))}
               </div>
 
-              <button
-                type="button"
-                onClick={async () => {
-                  if (!grpName.trim()) {
-                    onNotifyError('نام گروه دسترسی را وارد کنید.');
-                    return;
-                  }
-                  try {
-                    const saved = await api.savePermissionGroup(buildGroupPayload());
-                    await refreshAll();
-                    loadGroupIntoDraft(saved.item);
-                    setApplyTargetGroupId(saved.item.id);
-                    onDataMutated();
-                    onNotifySaved(`گروه دسترسی «${saved.item.name}» ذخیره شد.`);
-                  } catch (err) {
-                    onNotifyError(err instanceof Error ? err.message : 'خطا در ذخیره گروه دسترسی');
-                  }
-                }}
-                className="w-full py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
-              >
-                {editGroupId ? 'به‌روزرسانی گروه دسترسی' : '+ ذخیره گروه دسترسی'}
-              </button>
+              <SectionActionFooter
+                submitLabel={editGroupId ? 'ثبت تغییرات گروه دسترسی' : 'ثبت گروه دسترسی جدید'}
+                onSubmit={() => void saveGroupDraft()}
+                onCancel={() => resetGroupDraft()}
+              />
             </div>
           )}
 
@@ -3573,6 +2918,15 @@ export function PersonnelOrgBody({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
             </label>
+
+            <SectionActionFooter
+              submitLabel="ثبت اتصال مسئول به تجهیز"
+              onSubmit={() => void saveResponsibilityDraft()}
+              onCancel={() => {
+                setRespTitle('');
+                setRespNotes('');
+              }}
+            />
           </div>
           )}
 

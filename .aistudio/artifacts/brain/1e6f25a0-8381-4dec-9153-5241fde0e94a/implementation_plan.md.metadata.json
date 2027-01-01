@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan for PM System v0.0.0.5.1 covering multi-filter request search, shift definition relocation to Administrative Affairs, personal supply/delivery tracking in Personnel Events, EM/PM document numbering and field-level edit audit trails, work order closure handoff to Work Reports & Archive, categorized Archive module with strict RBAC visibility, section-level Save/Cancel controls, UI cleanup of developer jargon, and plain-Persian changelogs across all versions.",
+  "updatedAt":  "2027-01-01T10:59:00.426956626Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

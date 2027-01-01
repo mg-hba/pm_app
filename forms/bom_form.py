@@ -30,11 +30,11 @@ def build_bom_body(params: dict[str, Any]) -> dict[str, Any]:
 def register_bom_form() -> None:
     FormBuilder.register(
         form_id="bom_extractor",
-        title="استخراج لیست قطعات و BOM",
-        subtitle="فیلتر آبشاری قسمت ← دستگاه ← اجزا ← تجهیز و انتخاب زیرمجموعه در باکس مرورگر",
+        title="استخراج فهرست قطعات و اجزا (BOM)",
+        subtitle="انتخاب مرحله‌ای قسمت، خط و دستگاه برای مشاهده اجزا و تهیه خروجی یا دستور کار",
         provider=build_bom_body,
-        save_label="ثبت انتخاب / ایجاد دستور کار (Save)",
-        cancel_label="بستن و پاک‌سازی (Cancel)",
+        save_label="ثبت تغییرات",
+        cancel_label="لغو تغییرات",
         supports_save=True,
         default_size="wide",
     )

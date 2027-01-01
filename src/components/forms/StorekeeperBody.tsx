@@ -22,6 +22,7 @@ import type {
 } from '../../types/pm';
 import { getCurrentTehranDateTimeLocal } from '../../utils/jalali';
 import { JalaliDateTimePicker } from '../JalaliDatePicker';
+import { SectionActionFooter } from '../SectionActionFooter';
 import { SectionDataTools } from '../SectionDataTools';
 
 interface StorekeeperBodyProps {
@@ -261,9 +262,13 @@ export function StorekeeperBody({
   const [audits, setAudits] = useState<WarehouseAuditItem[]>(initialAudits);
   const [settings, setSettings] = useState<StorekeeperSettings>(initialSettings);
 
-  // Filters
+  // Filters (Permanent 4-field AND filters + status)
   const [reqFilter, setReqFilter] = useState<string>('all');
   const [reqSearch, setReqSearch] = useState<string>('');
+  const [reqPartCode, setReqPartCode] = useState<string>('');
+  const [reqPartName, setReqPartName] = useState<string>('');
+  const [reqOrgUnit, setReqOrgUnit] = useState<string>('');
+  const [reqAssetQuery, setReqAssetQuery] = useState<string>('');
   const [deliverQtyMap, setDeliverQtyMap] = useState<Record<number, number>>({});
   const [deliverNotesMap, setDeliverNotesMap] = useState<Record<number, string>>({});
   const [reviewNotesMap, setReviewNotesMap] = useState<Record<number, string>>({});
@@ -271,6 +276,10 @@ export function StorekeeperBody({
   // Purchase Requests state
   const [prFilter, setPrFilter] = useState<string>('all');
   const [prSearch, setPrSearch] = useState<string>('');
+  const [prPartCode, setPrPartCode] = useState<string>('');
+  const [prPartName, setPrPartName] = useState<string>('');
+  const [prOrgUnit, setPrOrgUnit] = useState<string>('');
+  const [prAssetQuery, setPrAssetQuery] = useState<string>('');
   const [showPrForm, setShowPrForm] = useState<boolean>(false);
   const [prForm, setPrForm] = useState({
     spare_part_id: '' as string | number,
@@ -296,6 +305,10 @@ export function StorekeeperBody({
   const [lowStockOnly, setLowStockOnly] = useState<boolean>(false);
   const [docTypeFilter, setDocTypeFilter] = useState<string>('all');
   const [docSearch, setDocSearch] = useState<string>('');
+  const [docPartCode, setDocPartCode] = useState<string>('');
+  const [docPartName, setDocPartName] = useState<string>('');
+  const [docOrgUnit, setDocOrgUnit] = useState<string>('');
+  const [docAssetQuery, setDocAssetQuery] = useState<string>('');
   const [expandedDocId, setExpandedDocId] = useState<number | null>(null);
 
   const [partModalOpen, setPartModalOpen] = useState<boolean>(false);
@@ -343,9 +356,26 @@ export function StorekeeperBody({
     try {
       const [partsRes, reqRes, prRes, docsRes, auditsRes, settingsRes] = await Promise.all([
         api.listInventory(false, '', true),
-        api.listPartRequisitions({ for_storekeeper: true }),
-        api.listPurchaseRequests({ for_storekeeper: true }),
-        api.listWarehouseDocuments(),
+        api.listPartRequisitions({
+          for_storekeeper: true,
+          part_code: reqPartCode.trim() || undefined,
+          part_name: reqPartName.trim() || undefined,
+          org_unit: reqOrgUnit.trim() || undefined,
+          asset_query: reqAssetQuery.trim() || undefined,
+        }),
+        api.listPurchaseRequests({
+          for_storekeeper: true,
+          part_code: prPartCode.trim() || undefined,
+          part_name: prPartName.trim() || undefined,
+          org_unit: prOrgUnit.trim() || undefined,
+          asset_query: prAssetQuery.trim() || undefined,
+        }),
+        api.listWarehouseDocuments({
+          part_code: docPartCode.trim() || undefined,
+          part_name: docPartName.trim() || undefined,
+          org_unit: docOrgUnit.trim() || undefined,
+          asset_query: docAssetQuery.trim() || undefined,
+        }),
         api.listWarehouseAudits(),
         api.getStorekeeperSettings(),
       ]);
@@ -365,7 +395,21 @@ export function StorekeeperBody({
     } catch (err) {
       onNotifyError(err instanceof Error ? err.message : 'خطا در بروزرسانی اطلاعات انبار');
     }
-  }, [onNotifyError]);
+  }, [
+    onNotifyError,
+    reqPartCode,
+    reqPartName,
+    reqOrgUnit,
+    reqAssetQuery,
+    prPartCode,
+    prPartName,
+    prOrgUnit,
+    prAssetQuery,
+    docPartCode,
+    docPartName,
+    docOrgUnit,
+    docAssetQuery,
+  ]);
 
   const handleSaveSettings = useCallback(async () => {
     if (!canEditStore) {
@@ -401,34 +445,63 @@ export function StorekeeperBody({
 
   const filteredRequisitions = useMemo(() => {
     const q = reqSearch.trim().toLowerCase();
+    const fCode = reqPartCode.trim().toLowerCase();
+    const fName = reqPartName.trim().toLowerCase();
+    const fUnit = reqOrgUnit.trim().toLowerCase();
+    const fAsset = reqAssetQuery.trim().toLowerCase();
     return requisitions.filter((r) => {
       if (reqFilter !== 'all' && r.status !== reqFilter) return false;
+      if (fCode && !(r.part_code || '').toLowerCase().includes(fCode)) return false;
+      if (fName && !(r.part_name || '').toLowerCase().includes(fName)) return false;
+      if (fUnit && !(r.org_unit_name || '').toLowerCase().includes(fUnit)) return false;
+      if (
+        fAsset &&
+        !`${r.asset_name || ''} ${r.asset_code || ''} ${r.asset_path || ''}`.toLowerCase().includes(fAsset)
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         r.req_number.toLowerCase().includes(q) ||
         (r.part_name || '').toLowerCase().includes(q) ||
         (r.part_code || '').toLowerCase().includes(q) ||
         (r.asset_name || '').toLowerCase().includes(q) ||
+        (r.org_unit_name || '').toLowerCase().includes(q) ||
         (r.wo_number || '').toLowerCase().includes(q) ||
         (r.requester_name || '').toLowerCase().includes(q)
       );
     });
-  }, [requisitions, reqFilter, reqSearch]);
+  }, [requisitions, reqFilter, reqSearch, reqPartCode, reqPartName, reqOrgUnit, reqAssetQuery]);
 
   const filteredPurchaseRequests = useMemo(() => {
     const q = prSearch.trim().toLowerCase();
+    const fCode = prPartCode.trim().toLowerCase();
+    const fName = prPartName.trim().toLowerCase();
+    const fUnit = prOrgUnit.trim().toLowerCase();
+    const fAsset = prAssetQuery.trim().toLowerCase();
     return purchaseRequests.filter((pr) => {
       if (prFilter !== 'all' && pr.status !== prFilter) return false;
+      if (fCode && !(pr.part_code || '').toLowerCase().includes(fCode)) return false;
+      if (fName && !(pr.part_name || '').toLowerCase().includes(fName)) return false;
+      if (fUnit && !(pr.org_unit_name || '').toLowerCase().includes(fUnit)) return false;
+      if (
+        fAsset &&
+        !`${pr.asset_name || ''} ${pr.asset_code || ''} ${pr.asset_path || ''}`.toLowerCase().includes(fAsset)
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         pr.pr_number.toLowerCase().includes(q) ||
         pr.part_name.toLowerCase().includes(q) ||
         pr.part_code.toLowerCase().includes(q) ||
+        (pr.org_unit_name || '').toLowerCase().includes(q) ||
+        (pr.asset_name || '').toLowerCase().includes(q) ||
         (pr.vendor_name || '').toLowerCase().includes(q) ||
         (pr.requester_name || '').toLowerCase().includes(q)
       );
     });
-  }, [purchaseRequests, prFilter, prSearch]);
+  }, [purchaseRequests, prFilter, prSearch, prPartCode, prPartName, prOrgUnit, prAssetQuery]);
 
   const filteredParts = useMemo(() => {
     const q = partSearch.trim().toLowerCase();
@@ -446,17 +519,39 @@ export function StorekeeperBody({
 
   const filteredDocuments = useMemo(() => {
     const q = docSearch.trim().toLowerCase();
+    const fCode = docPartCode.trim().toLowerCase();
+    const fName = docPartName.trim().toLowerCase();
+    const fUnit = docOrgUnit.trim().toLowerCase();
+    const fAsset = docAssetQuery.trim().toLowerCase();
     return documents.filter((d) => {
       if (docTypeFilter !== 'all' && d.doc_type !== docTypeFilter) return false;
+      if (fUnit && !(d.org_unit_name || '').toLowerCase().includes(fUnit)) return false;
+      if (fCode || fName || fAsset) {
+        const hasMatchingLine = (d.items || []).some((ln) => {
+          if (fCode && !(ln.part_code || '').toLowerCase().includes(fCode)) return false;
+          if (fName && !(ln.part_name || '').toLowerCase().includes(fName)) return false;
+          if (
+            fAsset &&
+            !`${ln.asset_name || ''} ${ln.asset_code || ''} ${ln.asset_path || ''}`
+              .toLowerCase()
+              .includes(fAsset)
+          ) {
+            return false;
+          }
+          return true;
+        });
+        if (!hasMatchingLine) return false;
+      }
       if (!q) return true;
       return (
         d.doc_number.toLowerCase().includes(q) ||
         (d.title || '').toLowerCase().includes(q) ||
         (d.notes || '').toLowerCase().includes(q) ||
-        (d.created_by_name || '').toLowerCase().includes(q)
+        (d.created_by_name || '').toLowerCase().includes(q) ||
+        (d.org_unit_name || '').toLowerCase().includes(q)
       );
     });
-  }, [documents, docTypeFilter, docSearch]);
+  }, [documents, docTypeFilter, docSearch, docPartCode, docPartName, docOrgUnit, docAssetQuery]);
 
   const filteredAuditParts = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -820,26 +915,77 @@ export function StorekeeperBody({
       {/* TAB 1: Part Requisitions & Delivery */}
       {tab === 'requisitions' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={reqSearch}
-              onChange={(e) => setReqSearch(e.target.value)}
-              placeholder="جستجو بر اساس شماره حواله، قطعه، دستور کار یا درخواست‌کننده..."
-              className="flex-1 min-w-[220px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            />
-            <select
-              value={reqFilter}
-              onChange={(e) => setReqFilter(e.target.value)}
-              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            >
-              <option value="all">همه وضعیت‌ها</option>
-              <option value="pending">در انتظار بررسی</option>
-              <option value="in_approval">در جریان تایید</option>
-              <option value="ready_for_store">آماده تحویل انباردار</option>
-              <option value="delivered">تحویل شده</option>
-              <option value="rejected">رد شده</option>
-            </select>
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                فیلترهای ترکیبی درخواست قطعات (با ترکیب چند شرط هم‌زمان به قطعه دقیق برسید)
+              </span>
+              {(reqPartCode || reqPartName || reqOrgUnit || reqAssetQuery || reqSearch || reqFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReqPartCode('');
+                    setReqPartName('');
+                    setReqOrgUnit('');
+                    setReqAssetQuery('');
+                    setReqSearch('');
+                    setReqFilter('all');
+                  }}
+                  className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  پاک کردن فیلترها
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs">
+              <input
+                type="text"
+                value={reqPartCode}
+                onChange={(e) => setReqPartCode(e.target.value)}
+                placeholder="کد قطعه..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-tabular"
+              />
+              <input
+                type="text"
+                value={reqPartName}
+                onChange={(e) => setReqPartName(e.target.value)}
+                placeholder="نام قطعه..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                value={reqOrgUnit}
+                onChange={(e) => setReqOrgUnit(e.target.value)}
+                placeholder="نام قسمت / واحد..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                value={reqAssetQuery}
+                onChange={(e) => setReqAssetQuery(e.target.value)}
+                placeholder="دستگاه مربوطه..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                value={reqSearch}
+                onChange={(e) => setReqSearch(e.target.value)}
+                placeholder="شماره حواله، دستور کار یا درخواست‌کننده..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <select
+                value={reqFilter}
+                onChange={(e) => setReqFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="all">همه وضعیت‌ها</option>
+                <option value="pending">در انتظار بررسی</option>
+                <option value="in_approval">در جریان تایید</option>
+                <option value="ready_for_store">آماده تحویل انباردار</option>
+                <option value="delivered">تحویل شده</option>
+                <option value="rejected">رد شده</option>
+              </select>
+            </div>
           </div>
 
           {filteredRequisitions.length === 0 ? (
@@ -885,6 +1031,7 @@ export function StorekeeperBody({
                         </div>
                         <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
                           <span>تجهیز: {req.asset_name} ({req.asset_code})</span>
+                          {req.org_unit_name && <span>قسمت: {req.org_unit_name}</span>}
                           {req.wo_number && <span>دستور کار: {req.wo_number}</span>}
                           <span>درخواست‌کننده: {req.requester_name}</span>
                           <span>تاریخ: {formatDateTime(req.created_at, prefs)}</span>
@@ -1044,19 +1191,79 @@ export function StorekeeperBody({
       {/* TAB 2: Purchase Requests to Store */}
       {tab === 'purchases' && (
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 flex-1">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                فیلترهای ترکیبی درخواست خرید (کد قطعه، نام قطعه، قسمت و دستگاه مربوطه)
+              </span>
+              <div className="flex items-center gap-3">
+                {(prPartCode || prPartName || prOrgUnit || prAssetQuery || prSearch || prFilter !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrPartCode('');
+                      setPrPartName('');
+                      setPrOrgUnit('');
+                      setPrAssetQuery('');
+                      setPrSearch('');
+                      setPrFilter('all');
+                    }}
+                    className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    پاک کردن فیلترها
+                  </button>
+                )}
+                {canCreateStore && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPrForm((v) => !v)}
+                    className="px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-medium hover:bg-blue-800 cursor-pointer"
+                  >
+                    {showPrForm ? 'بستن فرم درخواست خرید' : '+ فرم درخواست خرید به انبار'}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs">
+              <input
+                type="text"
+                value={prPartCode}
+                onChange={(e) => setPrPartCode(e.target.value)}
+                placeholder="کد قطعه..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-tabular"
+              />
+              <input
+                type="text"
+                value={prPartName}
+                onChange={(e) => setPrPartName(e.target.value)}
+                placeholder="نام قطعه..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                value={prOrgUnit}
+                onChange={(e) => setPrOrgUnit(e.target.value)}
+                placeholder="نام قسمت / واحد..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+              <input
+                type="text"
+                value={prAssetQuery}
+                onChange={(e) => setPrAssetQuery(e.target.value)}
+                placeholder="دستگاه مربوطه..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
               <input
                 type="text"
                 value={prSearch}
                 onChange={(e) => setPrSearch(e.target.value)}
-                placeholder="جستجو بر اساس شماره درخواست خرید، قطعه، تامین‌کننده..."
-                className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                placeholder="شماره خرید یا تامین‌کننده..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
               <select
                 value={prFilter}
                 onChange={(e) => setPrFilter(e.target.value)}
-                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="all">همه وضعیت‌ها</option>
                 <option value="pending">در انتظار بررسی</option>
@@ -1066,15 +1273,6 @@ export function StorekeeperBody({
                 <option value="rejected">رد شده</option>
               </select>
             </div>
-            {canCreateStore && (
-              <button
-                type="button"
-                onClick={() => setShowPrForm((v) => !v)}
-                className="px-3 py-2 rounded-lg bg-blue-700 text-white text-xs font-medium hover:bg-blue-800 cursor-pointer"
-              >
-                {showPrForm ? 'بستن فرم درخواست خرید' : '+ فرم درخواست خرید به انبار'}
-              </button>
-            )}
           </div>
 
           {showPrForm && canCreateStore && (
@@ -1225,22 +1423,14 @@ export function StorekeeperBody({
                   />
                 </div>
               </div>
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowPrForm(false)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs cursor-pointer"
-                >
-                  انصراف
-                </button>
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
-                >
-                  ثبت درخواست خرید
-                </button>
-              </div>
+              <SectionActionFooter
+                submitType="submit"
+                submitLabel="ثبت درخواست خرید"
+                cancelLabel="لغو تغییرات"
+                isSaving={busy}
+                onCancel={() => setShowPrForm(false)}
+                hint="پس از ثبت، درخواست وارد مراحل تایید می‌شود."
+              />
             </form>
           )}
 
@@ -1285,6 +1475,8 @@ export function StorekeeperBody({
                       </div>
                       <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-4 gap-y-1">
                         <span>تعداد: {formatDigits(pr.requested_qty, prefs.digits)} {pr.unit}</span>
+                        {pr.asset_name && <span>دستگاه: {pr.asset_name}{pr.asset_code ? ` (${pr.asset_code})` : ''}</span>}
+                        {pr.org_unit_name && <span>قسمت: {pr.org_unit_name}</span>}
                         {pr.vendor_name && <span>فروشنده: {pr.vendor_name}</span>}
                         <span>درخواست‌کننده: {pr.requester_name}</span>
                         <span>تاریخ: {formatDateTime(pr.created_at, prefs)}</span>
@@ -1571,15 +1763,23 @@ export function StorekeeperBody({
                   ))}
                 </div>
 
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="px-4 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
-                  >
-                    ثبت و صدور سند انبار
-                  </button>
-                </div>
+                <SectionActionFooter
+                  submitType="submit"
+                  submitLabel="ثبت تغییرات"
+                  cancelLabel="لغو تغییرات"
+                  isSaving={busy}
+                  onCancel={() =>
+                    setDocDraft({
+                      doc_type: 'receipt',
+                      doc_number: '',
+                      doc_date: getCurrentTehranDateTimeLocal(),
+                      title: '',
+                      notes: '',
+                      lines: [{ spare_part_id: parts[0]?.id ?? 0, qty_delta: 1, unit_cost: 0, notes: '' }],
+                    })
+                  }
+                  hint="تغییرات موجودی با شماره سند مشخص ثبت می‌شود."
+                />
               </form>
             )}
 
@@ -1747,22 +1947,13 @@ export function StorekeeperBody({
                       ))}
                     </select>
                   </div>
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setPartModalOpen(false)}
-                      className="px-3 py-1 rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer"
-                    >
-                      انصراف
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={busy}
-                      className="px-3 py-1 rounded-lg bg-emerald-700 text-white font-semibold cursor-pointer"
-                    >
-                      ذخیره قطعه
-                    </button>
-                  </div>
+                  <SectionActionFooter
+                    submitType="submit"
+                    submitLabel="ثبت تغییرات"
+                    cancelLabel="لغو تغییرات"
+                    isSaving={busy}
+                    onCancel={() => setPartModalOpen(false)}
+                  />
                 </form>
               )}
 
@@ -1851,21 +2042,67 @@ export function StorekeeperBody({
 
           {/* Right: Numbered Warehouse Document History */}
           <div className="xl:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3.5 space-y-3 h-fit">
-            <div className="text-xs font-bold text-slate-900 dark:text-white">
-              تاریخچه اسناد شماره‌دار انبار ({formatDigits(filteredDocuments.length, prefs.digits)})
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                تاریخچه اسناد شماره‌دار انبار ({formatDigits(filteredDocuments.length, prefs.digits)})
+              </div>
+              {(docPartCode || docPartName || docOrgUnit || docAssetQuery || docSearch || docTypeFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDocPartCode('');
+                    setDocPartName('');
+                    setDocOrgUnit('');
+                    setDocAssetQuery('');
+                    setDocSearch('');
+                    setDocTypeFilter('all');
+                  }}
+                  className="text-[11px] text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  پاک کردن فیلترها
+                </button>
+              )}
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+              <input
+                type="text"
+                value={docPartCode}
+                onChange={(e) => setDocPartCode(e.target.value)}
+                placeholder="کد قطعه..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
+              />
+              <input
+                type="text"
+                value={docPartName}
+                onChange={(e) => setDocPartName(e.target.value)}
+                placeholder="نام قطعه..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+              <input
+                type="text"
+                value={docOrgUnit}
+                onChange={(e) => setDocOrgUnit(e.target.value)}
+                placeholder="نام قسمت / واحد..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
+              <input
+                type="text"
+                value={docAssetQuery}
+                onChange={(e) => setDocAssetQuery(e.target.value)}
+                placeholder="دستگاه مربوطه..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              />
               <input
                 type="text"
                 value={docSearch}
                 onChange={(e) => setDocSearch(e.target.value)}
                 placeholder="شماره سند یا شرح..."
-                className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               />
               <select
                 value={docTypeFilter}
                 onChange={(e) => setDocTypeFilter(e.target.value)}
-                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               >
                 <option value="all">همه اسناد</option>
                 {Object.entries(DOC_TYPE_LABELS).map(([k, label]) => (
@@ -2048,21 +2285,28 @@ export function StorekeeperBody({
                 </table>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-2">
                 <input
                   type="text"
                   value={auditNotes}
                   onChange={(e) => setAuditNotes(e.target.value)}
                   placeholder="یادداشت نهایی انبارگردانی..."
-                  className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                 />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-4 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
-                >
-                  ثبت بررسی مجدد انبار
-                </button>
+                <SectionActionFooter
+                  submitType="submit"
+                  submitLabel="ثبت بررسی مجدد انبار"
+                  cancelLabel="لغو تغییرات"
+                  isSaving={busy}
+                  onCancel={() => {
+                    setAuditTitle('');
+                    setAuditNotes('');
+                    const resetMap: Record<number, number> = {};
+                    for (const p of parts) resetMap[p.id] = p.quantity;
+                    setCountedQtyMap(resetMap);
+                    setAuditReasonMap({});
+                  }}
+                />
               </div>
             </form>
           ) : (
@@ -2253,16 +2497,14 @@ export function StorekeeperBody({
             />
 
             {canEditStore && (
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleSaveSettings()}
-                  className="px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold hover:bg-blue-800 cursor-pointer"
-                >
-                  ذخیره تنظیمات انباردار
-                </button>
-              </div>
+              <SectionActionFooter
+                onSubmit={() => void handleSaveSettings()}
+                onCancel={() => setSettings(initialSettings)}
+                submitLabel="ثبت تغییرات"
+                cancelLabel="لغو تغییرات"
+                isSaving={busy}
+                hint="تنظیمات انبار و مراحل تایید درخواست‌ها در اینجا مدیریت می‌شود."
+              />
             )}
           </div>
         </div>

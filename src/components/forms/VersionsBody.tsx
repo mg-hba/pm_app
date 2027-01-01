@@ -77,7 +77,7 @@ export function VersionsBody({
             <span className="font-mono-tabular text-blue-700 dark:text-blue-400">{currentVersion}</span>
           </div>
           <p className="text-slate-600 dark:text-slate-300 mt-1">
-            با کلیک روی هر نسخه می‌توانید تاریخچه تغییرات و مستندات فنی همان نسخه را مطالعه کنید.
+            با انتخاب هر نسخه می‌توانید فهرست تغییرات و قابلیت‌های اضافه‌شده را مشاهده کنید.
           </p>
         </div>
       </div>

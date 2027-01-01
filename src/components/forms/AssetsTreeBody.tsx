@@ -730,10 +730,10 @@ export function AssetsTreeBody({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h4 className="font-bold text-slate-900 dark:text-slate-100">
-                پیکربندی نام سطوح عددی ساختار درختی (تبدیل خودکار عدد اسپینر به نام واحد)
+                تنظیم نام سطوح عددی ساختار درختی
               </h4>
               <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-                می‌توانید نام سطوح پیش‌فرض را تغییر دهید یا سطوح جدید اضافه کنید؛ هنگام ثبت دارایی با اسپینر عددی، نام و پیشوند متناظر به صورت خودکار اعمال می‌شود.
+                می‌توانید نام سطوح پیش‌فرض را تغییر دهید یا سطح جدید اضافه کنید تا هنگام ثبت دارایی به‌صورت خودکار اعمال شود.
               </p>
             </div>
             <button
@@ -892,7 +892,7 @@ export function AssetsTreeBody({
           </div>
 
           <div className="px-3 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-[11px] text-slate-500 dark:text-slate-400">
-            ساختار درختی نامحدود دارایی‌ها (کنترل اسپینر عددی با تبدیل خودکار سطح به واحد)
+            ساختار درختی دارایی‌ها؛ هر ردیف متناسب با سطح خود نام‌گذاری می‌شود.
           </div>
         </div>
 
@@ -947,11 +947,11 @@ export function AssetsTreeBody({
                 />
               </label>
 
-              {/* NUMERIC SPINNER CONTROL (اسپینر / اسکرول‌دان عددی تبدیل‌شونده به سطح) */}
+              {/* Level Number Control */}
               <div className="sm:col-span-2 rounded-xl border border-blue-200 dark:border-blue-900/70 bg-blue-50/40 dark:bg-blue-950/20 p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold text-slate-800 dark:text-slate-100">
-                    انتخاب سطح با اسپینر عددی (تبدیل خودکار عدد به نام واحد)
+                    انتخاب سطح ساختاری (تبدیل خودکار شماره سطح به نام واحد)
                   </span>
                   <span className="font-mono-tabular text-[11px] text-blue-700 dark:text-blue-400">
                     پیشوند کد: {currentLevelMeta.prefix}

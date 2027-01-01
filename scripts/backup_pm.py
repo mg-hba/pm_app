@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Automated Backup Script for Comprehensive PM System (v0.0.0.5).
+Automated Backup Script for Comprehensive PM System (v0.0.0.5.1).
 Creates a compressed .tar.gz archive in ../pm_backups/ containing:
   - Full database JSON & SQL snapshot (works on both PostgreSQL and SQLite)
   - Binary SQLite snapshot (when SQLite is active or exists)

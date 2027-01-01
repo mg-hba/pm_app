@@ -40,11 +40,11 @@ def build_assets_body(params: dict[str, Any]) -> dict[str, Any]:
 def register_assets_form() -> None:
     FormBuilder.register(
         form_id="assets_tree",
-        title="فرم دارایی‌ها و ساختار درختی",
-        subtitle="مدیریت سطوح قابل تعریف با اسپینر عددی، کارگاه‌ها، درخت تجهیزات و پیوست‌های فنی",
+        title="درخت دارایی‌ها و تجهیزات",
+        subtitle="مدیریت ساختار تجهیزات، سطوح درخت، مسئولین دستگاه‌ها و مدارک فنی",
         provider=build_assets_body,
-        save_label="ذخیره تغییرات گره (Save)",
-        cancel_label="انصراف (Cancel)",
+        save_label="ثبت تغییرات",
+        cancel_label="لغو تغییرات",
         supports_save=True,
         default_size="wide",
     )

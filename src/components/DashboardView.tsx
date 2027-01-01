@@ -31,81 +31,87 @@ const PRIORITY_LABELS: Record<string, string> = {
 const MODULE_CARDS: Array<{ id: FormId; title: string; titleEn: string; desc: string }> = [
   {
     id: 'personal_events',
-    title: 'رویدادهای پرسنل (اضافه‌کار و مرخصی)',
-    titleEn: 'Personal Events',
-    desc: 'ثبت اضافه‌کار، مرخصی، جابه‌جایی شیفت، کارکرد ماهانه و چاپ PDF / اکسل',
+    title: 'رویدادهای پرسنل و پیگیری درخواست‌ها',
+    titleEn: 'Personal Events & My Requests',
+    desc: 'ثبت اضافه‌کار و مرخصی، پیگیری همه درخواست‌های شخصی و کارکرد ماهانه',
   },
   {
     id: 'admin_affairs',
-    title: 'امور اداری و پرونده پرسنلی',
-    titleEn: 'Admin Affairs & HR',
-    desc: 'کارتابل تایید مرخصی و اضافه‌کار، پرونده پرسنلی با پیوست و تنظیمات اداری',
+    title: 'امور اداری، شیفت‌ها و پرونده پرسنلی',
+    titleEn: 'Admin Affairs & Shifts',
+    desc: 'تایید مرخصی و اضافه‌کار، تعریف شیفت‌ها و نوبت‌کاری، پرونده پرسنلی و تنظیمات اداری',
   },
   {
     id: 'assets_tree',
     title: 'ساختار درختی دارایی‌ها',
     titleEn: 'Assets Hierarchy Tree',
-    desc: 'مدیریت سطوح قابل تعریف، کارگاه‌ها، BOM، مسئولیت‌ها و پیوست‌های فنی',
+    desc: 'ثبت کارگاه‌ها، تجهیزات، سطوح ساختاری و پیوست‌های فنی',
   },
   {
     id: 'bom_extractor',
-    title: 'استخراج لیست BOM',
+    title: 'استخراج لیست قطعات (BOM)',
     titleEn: 'BOM Extractor',
-    desc: 'اسپینرهای فیلتر آبشاری + خروجی رابطه‌ای چندشیتی اکسل',
+    desc: 'فیلتر مرحله‌ای تجهیزات و تهیه خروجی اکسل یا CSV از قطعات',
   },
   {
     id: 'work_orders',
     title: 'دستور کارها و برنامه PM',
     titleEn: 'Work Orders & PM',
-    desc: 'اقدامات پیش‌فرض تجهیزات، زمان‌بندی دوره‌ای، درخواست قطعه و خرید',
+    desc: 'صدور دستور کار با شماره سند، ثبت پیشرفت کار، درخواست قطعه و تایید بستن',
   },
   {
     id: 'spare_parts',
     title: 'انبار قطعات یدکی',
     titleEn: 'Spare Parts Inventory',
-    desc: 'موجودی، نقطه سفارش بحرانی و اتصال به قطعات BOM',
+    desc: 'مشاهده موجودی قطعات، نقطه سفارش و ارتباط با تجهیزات',
   },
   {
     id: 'storekeeper',
     title: 'فرم انباردار و کنترل اسناد',
     titleEn: 'Storekeeper & Docs',
-    desc: 'تحویل قطعات با حواله خروج، درخواست خرید، اسناد شماره‌دار و انبارگردانی',
+    desc: 'تحویل قطعه با حواله خروج، بررسی درخواست‌های خرید، جستجوی چندفیلدی و انبارگردانی',
   },
   {
     id: 'em_logs',
     title: 'خرابی‌های اضطراری (EM)',
     titleEn: 'Emergency Breakdowns',
-    desc: 'ثبت ایمن ضدتکرار، تگ خودکار شیفت حاضر/جایگزین و محاسبه MTBF / MTTR',
+    desc: 'ثبت توقفات با شماره سند، ثبت پیشرفت کار، تاریخچه ویرایش و تایید بستن',
   },
   {
     id: 'work_reports',
     title: 'گزارش کار، پایان توقف و اعلان‌ها',
     titleEn: 'Work Reports & Alerts',
-    desc: 'مشاهده گزارش کار خود و زیرمجموعه‌ها، فرم پایان توقف و پیگیری ارجاعات',
+    desc: 'مشاهده کارنامه فنی، فرم پایان توقف تعمیرات و پیگیری اعلان‌ها',
   },
   {
     id: 'personnel_org',
-    title: 'سازمان، پرسنل، شیفت و دسترسی‌ها',
-    titleEn: 'Organization & Shifts',
-    desc: 'ساختار زیرمجموعه، تعریف شیفت از صفر، گروه‌های دسترسی و تایید کاربران',
+    title: 'سازمان، پرسنل و دسترسی‌ها',
+    titleEn: 'Organization & Personnel',
+    desc: 'انتساب سمت و شیفت افراد، مدیریت زیرمجموعه‌ها و سطح دسترسی کاربران',
+  },
+  {
+    id: 'archive',
+    title: 'بایگانی و سوابق اسناد',
+    titleEn: 'Archive & Records',
+    desc: 'مشاهده اسناد بسته‌شده و سوابق عملیات متناسب با محدوده دسترسی شما',
   },
   {
     id: 'integrations',
-    title: 'یکپارچه‌سازی، فیلد سفارشی و وب‌هوک',
-    titleEn: 'Integrations & Webhooks',
-    desc: 'تعریف فیلدهای پویا، وب‌هوک‌های HMAC و کلیدهای API برای ERP/MES',
+    title: 'تنظیمات فیلدها و ارتباطات بیرونی',
+    titleEn: 'Integrations',
+    desc: 'افزودن فیلدهای سفارشی به فرم‌ها و مدیریت ارتباط با سامانه‌های دیگر',
   },
   {
     id: 'guide',
     title: 'راهنمای جامع سامانه',
     titleEn: 'User Guide',
-    desc: 'توضیح کامل و جداگانه تمام فرم‌ها و جریان کاری بخش‌های سامانه',
+    desc: 'توضیح ساده و گام‌به‌گام کاربری بخش‌های مختلف سامانه',
   },
   {
     id: 'versions_changelog',
     title: 'تغییرات و نسخه‌ها',
     titleEn: 'Versions & Changelog',
-    desc: 'تاریخچه تغییرات نسخه‌ها و مستندات فنی به‌روزرسانی‌های سامانه',
+    desc: 'تاریخچه تغییرات نسخه‌ها و امکانات اضافه‌شده در هر نسخه',
   },
 ];
 
@@ -219,7 +225,7 @@ export function DashboardView({
         : c.id === 'versions_changelog'
           ? {
               ...c,
-              desc: `نسخه ${d(data?.latest_version?.version ?? '0.0.0.5')} · تاریخچه تغییرات و مستندات نسخه‌ها`,
+              desc: `نسخه ${d(data?.latest_version?.version ?? '0.0.0.5.1')} · فهرست تغییرات و قابلیت‌های هر نسخه`,
             }
           : c,
     ),
@@ -229,7 +235,7 @@ export function DashboardView({
             id: 'developer' as FormId,
             title: 'فرم ویژه توسعه‌دهنده',
             titleEn: 'Developer Console',
-            desc: 'لاگ‌های جرم‌شناسی کد، بکاپ خارجی، مهاجرت PostgreSQL و خروجی/ایمپورت ۵ فرمت',
+            desc: 'بررسی گزارش‌های خطا، پشتیبان‌گیری و مدیریت خروجی و ورود اطلاعات',
           },
         ]
       : []),
@@ -632,7 +638,7 @@ export function DashboardView({
                         return (
                           <tr key={wo.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                             <td className="py-2.5 px-4 font-mono-tabular text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                              <div>{wo.wo_number}</div>
+                              <div>{wo.doc_number || wo.wo_number}</div>
                               <div className="text-[10px] text-slate-400">{formatDateTime(wo.due_date, prefs, false)}</div>
                             </td>
                             <td className="py-2.5 px-4">
@@ -644,7 +650,9 @@ export function DashboardView({
                             <td className="py-2.5 px-4 text-slate-600 dark:text-slate-300 whitespace-nowrap">
                               {wo.wo_type} · {PRIORITY_LABELS[wo.priority] ?? wo.priority}
                             </td>
-                            <td className={`py-2.5 px-4 font-medium whitespace-nowrap ${st.tone}`}>{st.text}</td>
+                            <td className={`py-2.5 px-4 font-medium whitespace-nowrap ${st.tone}`}>
+                              {wo.closure_status === 'pending_closure' ? 'در انتظار تایید بستن' : st.text}
+                            </td>
                           </tr>
                         );
                       })}
@@ -689,7 +697,14 @@ export function DashboardView({
                       {(data?.recent_em_logs ?? []).map((em) => (
                         <tr key={em.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                           <td className="py-2.5 px-4">
-                            <div className="font-medium text-slate-900 dark:text-slate-100">{em.title}</div>
+                            <div className="font-medium text-slate-900 dark:text-slate-100">
+                              {em.doc_number && (
+                                <span className="font-mono-tabular text-[11px] text-blue-700 dark:text-blue-400 ml-1.5">
+                                  {em.doc_number}
+                                </span>
+                              )}
+                              {em.title}
+                            </div>
                             {em.disciplines && em.disciplines.length > 0 && (
                               <div className="text-[11px] text-blue-700 dark:text-blue-400">
                                 {em.disciplines.join('، ')}
@@ -705,10 +720,18 @@ export function DashboardView({
                           </td>
                           <td
                             className={`py-2.5 px-4 font-medium whitespace-nowrap ${
-                              em.ended_at ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'
+                              em.closure_status === 'pending_closure'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : em.ended_at
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-red-700 dark:text-red-400'
                             }`}
                           >
-                            {em.ended_at ? 'رفع‌شده' : 'توقف فعال'}
+                            {em.closure_status === 'pending_closure'
+                              ? 'منتظر تایید بستن'
+                              : em.ended_at
+                                ? 'رفع‌شده'
+                                : 'توقف فعال'}
                           </td>
                         </tr>
                       ))}

@@ -111,6 +111,7 @@ CREATE INDEX IF NOT EXISTS idx_pm_asset ON pm_schedules(asset_node_id);
 CREATE TABLE IF NOT EXISTS work_orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     wo_number TEXT NOT NULL UNIQUE,
+    doc_number TEXT DEFAULT '',
     asset_node_id INTEGER NOT NULL REFERENCES assets_tree(id) ON DELETE CASCADE,
     pm_schedule_id INTEGER REFERENCES pm_schedules(id) ON DELETE SET NULL,
     em_log_id INTEGER,
@@ -122,21 +123,32 @@ CREATE TABLE IF NOT EXISTS work_orders (
     status TEXT NOT NULL DEFAULT 'open',
     assigned_to TEXT DEFAULT '',
     assigned_personnel_ids TEXT NOT NULL DEFAULT '[]',
+    created_by INTEGER,
+    created_by_name TEXT DEFAULT '',
+    resolved_by INTEGER,
+    resolved_by_name TEXT DEFAULT '',
     due_date TEXT NOT NULL,
     completed_at TEXT,
     actual_work_hours REAL NOT NULL DEFAULT 0,
     consumed_parts TEXT NOT NULL DEFAULT '[]',
     selected_actions TEXT NOT NULL DEFAULT '[]',
     custom_fields TEXT NOT NULL DEFAULT '{}',
+    is_archived INTEGER NOT NULL DEFAULT 0,
+    closure_status TEXT NOT NULL DEFAULT 'active',
+    closure_stage_index INTEGER NOT NULL DEFAULT 0,
+    closure_steps_json TEXT NOT NULL DEFAULT '[]',
+    progress_notes_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_wo_asset ON work_orders(asset_node_id);
 CREATE INDEX IF NOT EXISTS idx_wo_status ON work_orders(status);
+CREATE INDEX IF NOT EXISTS idx_wo_archived ON work_orders(is_archived);
 
 CREATE TABLE IF NOT EXISTS em_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_number TEXT DEFAULT '',
     asset_node_id INTEGER NOT NULL REFERENCES assets_tree(id) ON DELETE CASCADE,
     work_order_id INTEGER REFERENCES work_orders(id) ON DELETE SET NULL,
     tx_key TEXT UNIQUE,
@@ -151,13 +163,21 @@ CREATE TABLE IF NOT EXISTS em_logs (
     downtime_minutes INTEGER NOT NULL DEFAULT 0,
     work_hours REAL NOT NULL DEFAULT 0,
     reported_by TEXT DEFAULT '',
+    created_by INTEGER,
+    created_by_name TEXT DEFAULT '',
     resolved_by_id INTEGER,
     resolved_by_name TEXT DEFAULT '',
     custom_fields TEXT NOT NULL DEFAULT '{}',
+    is_archived INTEGER NOT NULL DEFAULT 0,
+    closure_status TEXT NOT NULL DEFAULT 'active',
+    closure_stage_index INTEGER NOT NULL DEFAULT 0,
+    closure_steps_json TEXT NOT NULL DEFAULT '[]',
+    progress_notes_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_em_asset ON em_logs(asset_node_id);
+CREATE INDEX IF NOT EXISTS idx_em_archived ON em_logs(is_archived);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_em_asset_started_title ON em_logs(asset_node_id, started_at, title);
 
 CREATE TABLE IF NOT EXISTS org_roles (
@@ -649,3 +669,46 @@ CREATE TABLE IF NOT EXISTS system_versions (
     changes_json TEXT NOT NULL,
     doc_filename TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS document_edit_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL,
+    entity_id INTEGER NOT NULL,
+    doc_number TEXT DEFAULT '',
+    edited_by INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+    edited_by_name TEXT DEFAULT '',
+    editor_role TEXT DEFAULT '',
+    channel TEXT NOT NULL DEFAULT 'form_edit',
+    summary TEXT DEFAULT '',
+    changes_json TEXT NOT NULL DEFAULT '[]',
+    edited_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_edit_hist_entity ON document_edit_history(entity_type, entity_id);
+
+CREATE TABLE IF NOT EXISTS archive_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    action_type TEXT NOT NULL DEFAULT 'create',
+    entity_type TEXT NOT NULL,
+    entity_id INTEGER,
+    doc_number TEXT DEFAULT '',
+    title TEXT NOT NULL,
+    summary TEXT DEFAULT '',
+    actor_id INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+    actor_name TEXT DEFAULT '',
+    actor_role TEXT DEFAULT '',
+    channel TEXT NOT NULL DEFAULT 'form',
+    org_unit_id INTEGER REFERENCES org_units(id) ON DELETE SET NULL,
+    asset_node_id INTEGER REFERENCES assets_tree(id) ON DELETE SET NULL,
+    discipline TEXT DEFAULT '',
+    details_json TEXT NOT NULL DEFAULT '{}',
+    event_date TEXT NOT NULL DEFAULT (datetime('now')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_arch_cat ON archive_records(category);
+CREATE INDEX IF NOT EXISTS idx_arch_entity ON archive_records(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_arch_unit ON archive_records(org_unit_id);
+CREATE INDEX IF NOT EXISTS idx_arch_asset ON archive_records(asset_node_id);
+CREATE INDEX IF NOT EXISTS idx_arch_date ON archive_records(event_date);

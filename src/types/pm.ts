@@ -9,6 +9,7 @@ export type FormId =
   | 'personal_events'
   | 'admin_affairs'
   | 'personnel_org'
+  | 'archive'
   | 'integrations'
   | 'guide'
   | 'versions_changelog'
@@ -240,9 +241,114 @@ export interface PmSchedule {
   is_active: number;
 }
 
+export interface ProgressNoteEntry {
+  actor_id?: number | null;
+  actor_name: string;
+  note: string;
+  hours_spent: number;
+  created_at: string;
+  created_at_jalali?: string;
+}
+
+export interface ClosureChainStage {
+  order: number;
+  stage_title: string;
+  approver_mode:
+    | 'creator_supervisor'
+    | 'resolver_supervisor'
+    | 'pm_manager'
+    | 'direct_supervisor'
+    | 'unit_manager'
+    | 'upper_manager'
+    | 'role'
+    | 'person';
+  role_id?: number | null;
+  approver_id?: number | null;
+}
+
+export interface ClosureStepInstance extends ClosureChainStage {
+  candidate_approver_ids: number[];
+  candidate_names: string[];
+  status: 'pending' | 'approved' | 'rejected';
+  actor_id?: number | null;
+  actor_name?: string;
+  acted_at?: string;
+  notes?: string;
+}
+
+export interface ClosureSettings {
+  closure_approval_enabled: boolean;
+  default_closure_chain: ClosureChainStage[];
+}
+
+export interface DocumentEditChange {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface DocumentEditHistoryEntry {
+  id: number;
+  entity_type: 'work_order' | 'em_log' | string;
+  entity_id: number;
+  doc_number: string;
+  edited_by: number | null;
+  edited_by_name: string;
+  editor_role: string;
+  channel: string;
+  channel_label: string;
+  summary: string;
+  changes: DocumentEditChange[];
+  edited_at: string;
+  edited_at_jalali?: string;
+}
+
+export interface ArchiveCategorySummary {
+  key: string;
+  label: string;
+  count: number;
+}
+
+export interface ArchiveRecordItem {
+  id: number;
+  category: string;
+  category_label: string;
+  action_type: string;
+  action_label: string;
+  entity_type: string;
+  entity_id: number | null;
+  doc_number: string;
+  title: string;
+  summary: string;
+  actor_id: number | null;
+  actor_name: string;
+  actor_role: string;
+  channel: string;
+  channel_label: string;
+  org_unit_id: number | null;
+  org_unit_name?: string | null;
+  asset_node_id: number | null;
+  asset_name?: string | null;
+  asset_code?: string | null;
+  discipline: string;
+  details: Record<string, unknown>;
+  event_date: string;
+  event_date_jalali?: string;
+  created_at: string;
+  created_at_jalali?: string;
+}
+
+export interface ArchiveListResponse {
+  items: ArchiveRecordItem[];
+  categories: ArchiveCategorySummary[];
+  allowed_categories: string[];
+}
+
 export interface WorkOrder {
   id: number;
   wo_number: string;
+  doc_number?: string;
   asset_node_id: number;
   asset_name: string;
   asset_code: string;
@@ -251,23 +357,41 @@ export interface WorkOrder {
   em_log_id?: number | null;
   wo_type: 'PM' | 'CM' | 'EM';
   discipline?: string;
+  disciplines?: string[];
   title: string;
   description: string;
   priority: 'low' | 'medium' | 'high' | 'critical';
-  status: 'open' | 'in_progress' | 'completed' | 'cancelled';
+  status: 'open' | 'in_progress' | 'pending_closure' | 'completed' | 'cancelled';
   assigned_to: string;
   assigned_personnel_ids?: number[];
   due_date: string;
+  due_date_jalali?: string;
   completed_at: string | null;
+  completed_at_jalali?: string;
   actual_work_hours?: number;
   consumed_parts: ConsumedPartRef[];
   selected_actions: string[];
   custom_fields?: Record<string, unknown>;
+  created_by?: number | null;
+  created_by_name?: string;
+  resolved_by?: number | null;
+  resolved_by_name?: string;
+  is_archived?: boolean;
+  closure_status?: 'open' | 'pending_closure' | 'closed_archived' | 'rejected' | string;
+  closure_stage_index?: number;
+  closure_steps?: ClosureStepInstance[];
+  progress_notes?: ProgressNoteEntry[];
+  edit_count?: number;
+  can_approve_closure_stage?: boolean;
+  can_user_edit?: boolean;
+  can_user_progress?: boolean;
   created_at: string;
+  created_at_jalali?: string;
 }
 
 export interface EmLog {
   id: number;
+  doc_number?: string;
   asset_node_id: number;
   asset_name: string;
   asset_code: string;
@@ -283,12 +407,26 @@ export interface EmLog {
   action_taken: string;
   started_at: string;
   ended_at: string | null;
+  started_at_jalali?: string;
+  ended_at_jalali?: string;
   downtime_minutes: number;
   work_hours?: number;
   reported_by: string;
+  created_by?: number | null;
+  created_by_name?: string;
   resolved_by_id?: number | null;
   resolved_by_name?: string;
+  is_archived?: boolean;
+  closure_status?: 'open' | 'pending_closure' | 'closed_archived' | 'rejected' | string;
+  closure_stage_index?: number;
+  closure_steps?: ClosureStepInstance[];
+  progress_notes?: ProgressNoteEntry[];
+  edit_count?: number;
+  can_approve_closure_stage?: boolean;
+  can_user_edit?: boolean;
+  can_user_progress?: boolean;
   custom_fields?: Record<string, unknown>;
+  created_at_jalali?: string;
 }
 
 export interface EmDispatchPreview {
@@ -722,6 +860,10 @@ export interface WarehouseDocumentLine {
   part_name?: string;
   unit?: string;
   category?: string;
+  asset_node_id?: number | null;
+  asset_name?: string;
+  asset_code?: string;
+  asset_path?: string;
   qty_before: number;
   qty_delta: number;
   qty_after: number;
@@ -739,6 +881,7 @@ export interface WarehouseDocumentItem {
   notes: string;
   created_by?: number | null;
   created_by_name?: string;
+  org_unit_name?: string | null;
   doc_date: string;
   doc_date_jalali?: string;
   created_at: string;
@@ -805,7 +948,10 @@ export interface PartRequisitionItem {
   part_location?: string;
   asset_name?: string;
   asset_code?: string;
+  asset_path?: string;
+  org_unit_name?: string | null;
   wo_number?: string | null;
+  wo_doc_number?: string | null;
   wo_title?: string | null;
   can_approve_current_stage?: boolean;
   can_deliver_storekeeper?: boolean;
@@ -826,6 +972,8 @@ export interface PurchaseRequestItem {
   asset_node_id: number | null;
   asset_name?: string | null;
   asset_code?: string | null;
+  asset_path?: string;
+  org_unit_name?: string | null;
   part_requisition_id: number | null;
   requester_id: number;
   requester_name: string;
@@ -844,6 +992,30 @@ export interface PurchaseRequestItem {
   created_at_jalali?: string;
   can_approve_current_stage?: boolean;
   can_receive_storekeeper?: boolean;
+}
+
+export interface MyAllRequestsResponse {
+  part_requisitions: PartRequisitionItem[];
+  delivered_parts: PartRequisitionItem[];
+  purchase_requests: PurchaseRequestItem[];
+  leave_swaps: LeaveSwapItem[];
+  overtime: Array<OvertimeRecord & {
+    overtime_date?: string;
+    overtime_date_jalali?: string;
+    work_order_number?: string | null;
+    approved_by_name?: string | null;
+    approved_at_jalali?: string;
+    created_at_jalali?: string;
+  }>;
+  summary: {
+    total: number;
+    pending: number;
+    part_requisitions_count: number;
+    delivered_parts_count: number;
+    purchase_requests_count: number;
+    leave_swaps_count: number;
+    overtime_count: number;
+  };
 }
 
 export interface StorekeeperSettings {
@@ -1049,10 +1221,12 @@ export interface DashboardData {
   recent_work_orders: Array<{
     id: number;
     wo_number: string;
+    doc_number?: string;
     title: string;
     wo_type: string;
     priority: string;
     status: string;
+    closure_status?: string;
     due_date: string;
     due_date_jalali?: string;
     asset_name: string;
@@ -1060,9 +1234,11 @@ export interface DashboardData {
   }>;
   recent_em_logs: Array<{
     id: number;
+    doc_number?: string;
     title: string;
     started_at: string;
     ended_at: string | null;
+    closure_status?: string;
     started_at_jalali?: string;
     ended_at_jalali?: string;
     downtime_minutes: number;

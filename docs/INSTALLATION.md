@@ -1,4 +1,4 @@
-# راهنمای نصب، راه‌اندازی و پشتیبان‌گیری (v0.0.0.5)
+# راهنمای نصب، راه‌اندازی و پشتیبان‌گیری (v0.0.0.5.1)
 # Installation, Cloud SQL, Android & Backup Guide
 
 ## 1. Server / Cloud Deployment (PostgreSQL)
@@ -22,14 +22,14 @@ python3 diagnose_env.py
 npm start
 
 # Standalone Python server serving built ./dist UI directly (zero Node.js required at runtime):
-python3 main0.0.0.5.py --host 0.0.0.0 --port 5055
+python3 main0.0.0.5.1.py --host 0.0.0.0 --port 5055
 ```
 
 ---
 
 ## 2. Android Pydroid 3 (Offline SQLite Mode)
-1. Copy the complete project directory (including `dist/` and `main0.0.0.5.py`) onto internal storage (e.g. `/storage/emulated/0/pm_app`).
-2. Run `run_pydroid3.py` (or `main0.0.0.5.py`).
+1. Copy the complete project directory (including `dist/` and `main0.0.0.5.1.py`) onto internal storage (e.g. `/storage/emulated/0/pm_app`).
+2. Run `run_pydroid3.py` (or `main0.0.0.5.1.py`).
    - Automatically detects Android / missing PostgreSQL config and enables `PM_FORCE_SQLITE=1`.
    - Stores the database safely outside the code folder at `../database/pm_system.db`, uploads at `../storage/uploads`, and logs at `../pm_logs/pm_runtime.log`.
    - Opens `http://127.0.0.1:8080` automatically in your browser.
@@ -67,7 +67,7 @@ To store uploaded files in S3 / MinIO / Cloud Object Storage, set:
 python3 scripts/backup_pm.py
 
 # Restore from a backup archive
-python3 scripts/restore_pm.py ../pm_backups/pm_backup_v0.0.0.5_<timestamp>.tar.gz
+python3 scripts/restore_pm.py ../pm_backups/pm_backup_v0.0.0.5.1_<timestamp>.tar.gz
 ```
 
 ---

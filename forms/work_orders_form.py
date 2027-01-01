@@ -35,6 +35,7 @@ def build_work_orders_body(params: dict[str, Any]) -> dict[str, Any]:
         "purchase_requests": [] if hide_parts else WarehouseRepository.list_purchase_requests(user=user),
         "attachments": StorageRepository.list_attachments(entity_type="work_order"),
         "custom_fields": IntegrationsRepository.list_custom_fields("work_order"),
+        "closure_settings": MaintenanceRepository.get_closure_settings(),
         "hide_parts_detail": hide_parts,
         "prefill_asset_id": params.get("asset_node_id"),
         "prefill_work_order_id": params.get("work_order_id"),
@@ -46,11 +47,11 @@ def build_work_orders_body(params: dict[str, Any]) -> dict[str, Any]:
 def register_work_orders_form() -> None:
     FormBuilder.register(
         form_id="work_orders",
-        title="دستور کارها، برنامه PM و اقدامات پیش‌فرض",
-        subtitle="مدیریت اقدامات پیش‌فرض تجهیزات، صدور دستور کار، سرویس‌های دوره‌ای و کسر خودکار قطعات",
+        title="دستور کارها و برنامه نت پیشگیرانه (PM)",
+        subtitle="صدور و ویرایش دستور کار با شماره سند، ثبت پیشرفت کار، قطعات و تایید بستن",
         provider=build_work_orders_body,
-        save_label="ثبت اطلاعات (Save)",
-        cancel_label="انصراف (Cancel)",
+        save_label="ثبت تغییرات",
+        cancel_label="لغو تغییرات",
         supports_save=True,
         default_size="wide",
     )

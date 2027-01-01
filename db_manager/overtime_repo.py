@@ -14,6 +14,7 @@ import io
 from datetime import datetime, timezone
 from typing import Any
 
+from .archive_repo import ArchiveRepository
 from .connection import get_connection
 from .forensic_logger import log_event
 from .jalali_util import (
@@ -212,6 +213,21 @@ class OvertimeRepository:
                 ),
             )
             new_id = int(cur.lastrowid)
+            ArchiveRepository.record_archive(
+                conn,
+                category="overtime",
+                action_type="created",
+                entity_type="overtime",
+                entity_id=new_id,
+                doc_number=f"OT-{new_id}",
+                title=f"ثبت اضافه‌کار ({hours} ساعت)",
+                summary=f"ثبت {hours} ساعت اضافه‌کار در تاریخ {iso_to_jalali_str(overtime_date)}",
+                actor_user=actor_user,
+                channel="form_create",
+                asset_node_id=asset_id,
+                details={"target_personnel_id": pid, "hours": hours, "overtime_type": overtime_type, "status": status},
+                event_date=overtime_date,
+            )
 
         log_event(
             "INFO",
@@ -276,6 +292,19 @@ class OvertimeRepository:
                     int(overtime_id),
                 ),
             )
+            ArchiveRepository.record_archive(
+                conn,
+                category="overtime",
+                action_type="reviewed",
+                entity_type="overtime",
+                entity_id=int(overtime_id),
+                doc_number=f"OT-{overtime_id}",
+                title=f"بررسی اضافه‌کار #{overtime_id}",
+                summary=f"تغییر وضعیت اضافه‌کار #{overtime_id} به {clean_status}",
+                actor_user=actor_user,
+                channel="admin_review",
+                details={"target_personnel_id": pid, "status": clean_status, "review_notes": review_notes},
+            )
 
         log_event(
             "INFO",
@@ -306,6 +335,20 @@ class OvertimeRepository:
                     raise PermissionError("درخواست اضافه‌کار پس از بررسی مدیر قابل حذف توسط متقاضی نیست.")
             cur = conn.execute("DELETE FROM personnel_overtime WHERE id = ?", (int(overtime_id),))
             deleted = cur.rowcount > 0
+            if deleted:
+                ArchiveRepository.record_archive(
+                    conn,
+                    category="overtime",
+                    action_type="deleted",
+                    entity_type="overtime",
+                    entity_id=int(overtime_id),
+                    doc_number=f"OT-{overtime_id}",
+                    title=f"حذف رکورد اضافه‌کار #{overtime_id}",
+                    summary="حذف رکورد اضافه‌کار پرسنل",
+                    actor_user=actor_user,
+                    channel="form_edit",
+                    details={"target_personnel_id": pid},
+                )
         if deleted:
             log_event(
                 "INFO",

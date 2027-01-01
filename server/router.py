@@ -28,6 +28,7 @@ from config import (
 )
 from db_manager import (
     AdminAffairsRepository,
+    ArchiveRepository,
     AssetsRepository,
     BackupRepository,
     IntegrationsRepository,
@@ -67,7 +68,7 @@ def _module_for_path(clean_path: str) -> str:
         return "assets_tree"
     if clean_path.startswith("/api/bom"):
         return "bom_extractor"
-    if clean_path.startswith("/api/work-orders") or clean_path.startswith("/api/pm-schedules") or clean_path.startswith("/api/action-templates"):
+    if clean_path.startswith("/api/work-orders") or clean_path.startswith("/api/pm-schedules") or clean_path.startswith("/api/action-templates") or clean_path.startswith("/api/closure"):
         return "work_orders"
     if clean_path.startswith("/api/inventory") or clean_path.startswith("/api/part-categories"):
         return "spare_parts"
@@ -80,6 +81,8 @@ def _module_for_path(clean_path: str) -> str:
         return "storekeeper"
     if clean_path.startswith("/api/admin-affairs"):
         return "admin_affairs"
+    if clean_path.startswith("/api/archive") or clean_path.startswith("/api/edit-history"):
+        return "archive"
     if clean_path.startswith("/api/em-logs"):
         return "em_logs"
     if clean_path.startswith("/api/work-reports"):
@@ -676,6 +679,39 @@ def handle_api_request(
                 or user_can(current_user, "admin_affairs", eff_act)
                 or user_can(current_user, "personnel_org", eff_act)
             )
+        elif clean_path.startswith("/api/shift-types") or clean_path.startswith("/api/shift-codes") or clean_path.startswith("/api/shifts"):
+            allow_shared_get = (
+                user_can(current_user, "admin_affairs", action_needed)
+                or user_can(current_user, "personnel_org", action_needed)
+            )
+        elif clean_path == "/api/edit-history" and method == "GET":
+            allow_shared_get = (
+                user_can(current_user, "archive", "view")
+                or user_can(current_user, "work_orders", "view")
+                or user_can(current_user, "em_logs", "view")
+            )
+        elif clean_path == "/api/closure/settings":
+            if method == "GET":
+                allow_shared_get = user_can(current_user, "work_orders", "view") or user_can(current_user, "em_logs", "view")
+            else:
+                allow_shared_get = (
+                    user_can(current_user, "work_orders", "approve")
+                    or user_can(current_user, "em_logs", "approve")
+                    or user_can(current_user, "personnel_org", "approve")
+                )
+        elif clean_path.startswith("/api/work-orders/") and (
+            method == "PUT"
+            or clean_path.endswith("/progress")
+            or clean_path.endswith("/submit-closure")
+            or clean_path.endswith("/review-closure")
+        ):
+            allow_shared_get = user_can(current_user, "work_orders", "view") or user_can(current_user, "em_logs", "approve")
+        elif clean_path.startswith("/api/em-logs/") and (
+            method == "PUT"
+            or clean_path.endswith("/progress")
+            or clean_path.endswith("/review-closure")
+        ):
+            allow_shared_get = user_can(current_user, "em_logs", "view") or user_can(current_user, "work_orders", "approve")
         elif method == "GET" and clean_path == "/api/integrations/custom-fields":
             allow_shared_get = True
 
@@ -785,19 +821,65 @@ def handle_api_request(
             created = MaintenanceRepository.create_pm_schedule(payload, user=current_user)
             return json_resp({"item": created}, 201)
 
+        if clean_path == "/api/closure/settings" and method == "GET":
+            return json_resp({"settings": MaintenanceRepository.get_closure_settings()})
+
+        if clean_path == "/api/closure/settings" and method in ("POST", "PUT"):
+            return json_resp({"settings": MaintenanceRepository.save_closure_settings(payload, user=current_user)})
+
         if clean_path == "/api/work-orders" and method == "GET":
-            return json_resp({"items": MaintenanceRepository.list_work_orders(qp.get("status", "all"), user=current_user)})
+            return json_resp({
+                "items": MaintenanceRepository.list_work_orders(
+                    qp.get("status", "all"),
+                    user=current_user,
+                    include_archived=qp.get("include_archived") == "true",
+                )
+            })
 
         if clean_path == "/api/work-orders" and method == "POST":
             created = MaintenanceRepository.create_work_order(payload, user=current_user)
             emit_event("work_order.created", created)
             return json_resp({"item": created}, 201)
 
+        if clean_path.startswith("/api/work-orders/") and clean_path.endswith("/progress") and method == "POST":
+            wo_id = int(clean_path.split("/")[3])
+            updated = MaintenanceRepository.log_work_order_progress(wo_id, payload, user=current_user)
+            emit_event("work_order.progress", updated)
+            return json_resp({"item": updated})
+
+        if clean_path.startswith("/api/work-orders/") and clean_path.endswith("/submit-closure") and method == "POST":
+            wo_id = int(clean_path.split("/")[3])
+            updated = MaintenanceRepository.submit_work_order_closure(wo_id, payload, user=current_user)
+            emit_event("work_order.closure_submitted", updated)
+            return json_resp({"item": updated})
+
+        if clean_path.startswith("/api/work-orders/") and clean_path.endswith("/review-closure") and method == "POST":
+            wo_id = int(clean_path.split("/")[3])
+            updated = MaintenanceRepository.review_work_order_closure(
+                wo_id,
+                str(payload.get("decision") or "approve"),
+                str(payload.get("notes") or ""),
+                user=current_user,
+            )
+            emit_event("work_order.closure_reviewed", updated)
+            return json_resp({"item": updated})
+
         if clean_path.startswith("/api/work-orders/") and clean_path.endswith("/status") and method == "PATCH":
             wo_id = int(clean_path.split("/")[3])
             updated = MaintenanceRepository.update_work_order_status(wo_id, str(payload.get("status", "completed")), user=current_user)
             if updated.get("status") == "completed":
                 emit_event("work_order.completed", updated)
+            return json_resp({"item": updated})
+
+        if clean_path.startswith("/api/work-orders/") and method == "PUT":
+            wo_id = int(clean_path.rsplit("/", 1)[1])
+            updated = MaintenanceRepository.update_work_order(
+                wo_id,
+                payload,
+                user=current_user,
+                channel=str(payload.get("channel") or "form_edit"),
+            )
+            emit_event("work_order.updated", updated)
             return json_resp({"item": updated})
 
         # Spare Parts Inventory & Storekeeper Docs / Audits / Requisitions / Purchase Requests
@@ -833,7 +915,17 @@ def handle_api_request(
             return json_resp({"deleted": InventoryRepository.delete_part(part_id, user=current_user)})
 
         if clean_path == "/api/warehouse/documents" and method == "GET":
-            return json_resp({"items": WarehouseRepository.list_documents(user=current_user, doc_type=qp.get("doc_type") or "")})
+            return json_resp({
+                "items": WarehouseRepository.list_documents(
+                    user=current_user,
+                    doc_type=qp.get("doc_type") or "",
+                    search=qp.get("search") or "",
+                    part_code=qp.get("part_code") or "",
+                    part_name=qp.get("part_name") or "",
+                    org_unit=qp.get("org_unit") or "",
+                    asset_query=qp.get("asset_query") or "",
+                )
+            })
 
         if clean_path == "/api/warehouse/documents" and method == "POST":
             created = WarehouseRepository.create_manual_document(payload, user=current_user)
@@ -863,6 +955,10 @@ def handle_api_request(
                     work_order_id=wo_id,
                     status=qp.get("status") or "",
                     for_storekeeper=qp.get("for_storekeeper") == "true",
+                    part_code=qp.get("part_code") or "",
+                    part_name=qp.get("part_name") or "",
+                    org_unit=qp.get("org_unit") or "",
+                    asset_query=qp.get("asset_query") or "",
                 )
             })
 
@@ -900,6 +996,10 @@ def handle_api_request(
                     user=current_user,
                     status=qp.get("status") or "",
                     for_storekeeper=qp.get("for_storekeeper") == "true",
+                    part_code=qp.get("part_code") or "",
+                    part_name=qp.get("part_name") or "",
+                    org_unit=qp.get("org_unit") or "",
+                    asset_query=qp.get("asset_query") or "",
                 )
             })
 
@@ -944,18 +1044,51 @@ def handle_api_request(
             return json_resp(MaintenanceRepository.preview_em_dispatch(aid, discs, dt_str))
 
         if clean_path == "/api/em-logs" and method == "GET":
-            return json_resp({"items": MaintenanceRepository.list_em_logs(user=current_user)})
+            return json_resp({
+                "items": MaintenanceRepository.list_em_logs(
+                    user=current_user,
+                    include_archived=qp.get("include_archived") == "true",
+                )
+            })
 
         if clean_path == "/api/em-logs" and method == "POST":
             created = MaintenanceRepository.create_em_log(payload, user=current_user)
             emit_event("em.created", created)
             return json_resp({"item": created}, 201)
 
+        if clean_path.startswith("/api/em-logs/") and clean_path.endswith("/progress") and method == "POST":
+            em_id = int(clean_path.split("/")[3])
+            updated = MaintenanceRepository.log_em_progress(em_id, payload, user=current_user)
+            emit_event("em.progress", updated)
+            return json_resp({"item": updated})
+
+        if clean_path.startswith("/api/em-logs/") and clean_path.endswith("/review-closure") and method == "POST":
+            em_id = int(clean_path.split("/")[3])
+            updated = MaintenanceRepository.review_em_closure(
+                em_id,
+                str(payload.get("decision") or "approve"),
+                str(payload.get("notes") or ""),
+                user=current_user,
+            )
+            emit_event("em.closure_reviewed", updated)
+            return json_resp({"item": updated})
+
         if clean_path.startswith("/api/em-logs/") and clean_path.endswith("/resolve") and method == "PATCH":
             em_id = int(clean_path.split("/")[3])
             resolved = MaintenanceRepository.resolve_em_log(em_id, payload, user=current_user)
             emit_event("em.resolved", resolved)
             return json_resp({"item": resolved})
+
+        if clean_path.startswith("/api/em-logs/") and method == "PUT":
+            em_id = int(clean_path.rsplit("/", 1)[1])
+            updated = MaintenanceRepository.update_em_log(
+                em_id,
+                payload,
+                user=current_user,
+                channel=str(payload.get("channel") or "form_edit"),
+            )
+            emit_event("em.updated", updated)
+            return json_resp({"item": updated})
 
         # Work Reports
         if clean_path == "/api/work-reports" and method == "GET":
@@ -1002,12 +1135,12 @@ def handle_api_request(
             return json_resp({"items": ShiftEngine.list_shift_types()})
 
         if clean_path == "/api/shift-types" and method == "POST":
-            saved = ShiftEngine.save_shift_type(payload)
+            saved = ShiftEngine.save_shift_type(payload, actor_user=current_user)
             return json_resp({"item": saved}, 201)
 
         if clean_path.startswith("/api/shift-types/") and method == "DELETE":
             stid = int(clean_path.rsplit("/", 1)[1])
-            return json_resp({"deleted": ShiftEngine.delete_shift_type(stid)})
+            return json_resp({"deleted": ShiftEngine.delete_shift_type(stid, actor_user=current_user)})
 
         if clean_path == "/api/shift-codes" and method == "GET":
             return json_resp({"items": ShiftEngine.list_all_shift_codes()})
@@ -1028,12 +1161,12 @@ def handle_api_request(
             return json_resp({"items": PersonnelRepository.list_shifts()})
 
         if clean_path == "/api/shifts" and method == "POST":
-            saved = PersonnelRepository.save_shift(payload)
+            saved = PersonnelRepository.save_shift(payload, actor_user=current_user)
             return json_resp({"item": saved}, 201)
 
         if clean_path.startswith("/api/shifts/") and method == "DELETE":
             shift_id = int(clean_path.rsplit("/", 1)[1])
-            return json_resp({"deleted": PersonnelRepository.delete_shift(shift_id)})
+            return json_resp({"deleted": PersonnelRepository.delete_shift(shift_id, actor_user=current_user)})
 
         # Leave / Shift Swaps (with Scoped Peer Replacement & Hierarchical Approval)
         if clean_path == "/api/leave-swaps/replacement-candidates" and method == "GET":
@@ -1061,7 +1194,7 @@ def handle_api_request(
 
         if clean_path.startswith("/api/leave-swaps/") and method == "DELETE":
             lid = int(clean_path.rsplit("/", 1)[1])
-            return json_resp({"deleted": PersonnelRepository.delete_leave_swap(lid)})
+            return json_resp({"deleted": PersonnelRepository.delete_leave_swap(lid, actor_user=current_user)})
 
         # Overtime & Personal Events Monthly Summary / Exports
         if clean_path == "/api/overtime" and method == "GET":
@@ -1111,6 +1244,29 @@ def handle_api_request(
                     actor_user=current_user,
                 )
             )
+
+        if clean_path == "/api/personal-events/my-requests" and method == "GET":
+            return json_resp(PersonnelRepository.get_my_all_requests(current_user))
+
+        if clean_path == "/api/archive" and method == "GET":
+            return json_resp(
+                ArchiveRepository.list_archive_records(
+                    current_user,
+                    category=qp.get("category") or "all",
+                    action_type=qp.get("action_type") or "all",
+                    search=qp.get("search") or "",
+                    date_from=qp.get("date_from") or "",
+                    date_to=qp.get("date_to") or "",
+                    limit=int(qp.get("limit") or 250),
+                )
+            )
+
+        if clean_path == "/api/edit-history" and method == "GET":
+            etype = str(qp.get("entity_type") or "").strip()
+            eid = int(qp.get("entity_id") or 0)
+            if not etype or not eid:
+                return json_resp({"error": "نوع و شناسه سند الزامی است."}, 400)
+            return json_resp({"items": ArchiveRepository.list_edit_history(etype, eid, user=current_user)})
 
         if clean_path == "/api/personal-events/export" and method == "GET":
             pid = int(qp["personnel_id"]) if qp.get("personnel_id") and str(qp["personnel_id"]).isdigit() else None

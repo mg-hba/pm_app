@@ -12,6 +12,7 @@ import type {
   AssetNode,
   LeaveSwapItem,
   MonthlyPersonnelSummary,
+  MyAllRequestsResponse,
   OvertimeRecord,
   PersonnelMember,
   ReplacementCandidate,
@@ -23,6 +24,7 @@ import {
   JALALI_MONTHS_FA,
 } from '../../utils/jalali';
 import { JalaliDatePicker } from '../JalaliDatePicker';
+import { SectionActionFooter } from '../SectionActionFooter';
 
 interface PersonalEventsBodyProps {
   currentUser: PersonnelMember | null;
@@ -33,6 +35,7 @@ interface PersonalEventsBodyProps {
   initialLeaveSwaps?: LeaveSwapItem[];
   initialCandidates?: ReplacementCandidate[];
   initialSummary?: MonthlyPersonnelSummary | null;
+  initialMyRequests?: MyAllRequestsResponse | null;
   overtimeTypes?: Array<{ key: string; label: string }>;
   assets?: AssetNode[];
   prefs?: UserLocalePrefs;
@@ -84,6 +87,7 @@ export function PersonalEventsBody({
   initialLeaveSwaps = [],
   initialCandidates = [],
   initialSummary = null,
+  initialMyRequests = null,
   overtimeTypes = [
     { key: 'regular', label: 'اضافه‌کار عادی' },
     { key: 'holiday', label: 'تعطیل‌کاری' },
@@ -111,8 +115,10 @@ export function PersonalEventsBody({
     canUserDo(currentUser, 'personnel_org', 'approve') ||
     (currentUser?.role_rank !== undefined && currentUser?.role_rank !== null && currentUser.role_rank <= 2);
 
-  const [activeTab, setActiveTab] = useState<'overtime' | 'leave_swap' | 'summary'>(
-    initialTab === 'leave_swap' || initialTab === 'summary' ? initialTab : 'overtime',
+  const [activeTab, setActiveTab] = useState<'overtime' | 'leave_swap' | 'my_requests' | 'summary'>(
+    initialTab === 'leave_swap' || initialTab === 'summary' || initialTab === 'my_requests'
+      ? initialTab
+      : 'overtime',
   );
 
   // Selected Jalali year & month
@@ -127,6 +133,11 @@ export function PersonalEventsBody({
   const [leaveSwaps, setLeaveSwaps] = useState<LeaveSwapItem[]>(initialLeaveSwaps);
   const [candidates, setCandidates] = useState<ReplacementCandidate[]>(initialCandidates);
   const [summary, setSummary] = useState<MonthlyPersonnelSummary | null>(initialSummary);
+  const [myRequests, setMyRequests] = useState<MyAllRequestsResponse | null>(initialMyRequests);
+  const [myReqSection, setMyReqSection] = useState<
+    'all' | 'part_requisitions' | 'delivered_parts' | 'purchase_requests' | 'leave_swaps' | 'overtime'
+  >('all');
+  const [myReqSearch, setMyReqSearch] = useState<string>('');
   const [loading, setLoading] = useState(false);
 
   // 1) Overtime form state (built first!)
@@ -157,16 +168,18 @@ export function PersonalEventsBody({
     setLoading(true);
     try {
       const targetPid = canApprove ? selectedPersonId : currentUser?.id;
-      const [sumRes, otRes, lsRes, candRes] = await Promise.all([
+      const [sumRes, otRes, lsRes, candRes, myReqRes] = await Promise.all([
         api.getMonthlyPersonalSummary({ personnel_id: targetPid, year: jYear, month: jMonth }),
         api.listOvertime({ personnel_id: targetPid }),
         api.listLeaveSwaps(targetPid),
         api.getReplacementCandidates(currentUser?.id),
+        api.getMyAllRequests().catch(() => null),
       ]);
       setSummary(sumRes);
       setOvertimeItems(otRes.items);
       setLeaveSwaps(lsRes.items);
       setCandidates(candRes.items);
+      if (myReqRes) setMyRequests(myReqRes);
     } catch (err) {
       onNotifyError(err instanceof Error ? err.message : 'خطا در بارگذاری رویدادهای پرسنل');
     } finally {
@@ -395,6 +408,17 @@ export function PersonalEventsBody({
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab('my_requests')}
+          className={`flex-1 min-w-[150px] py-2 px-3 rounded-lg font-semibold transition-colors cursor-pointer ${
+            activeTab === 'my_requests'
+              ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-xs'
+              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+          }`}
+        >
+          پیگیری همه درخواست‌های من ({d(myRequests?.summary?.total ?? 0)})
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('summary')}
           className={`flex-1 min-w-[130px] py-2 px-3 rounded-lg font-semibold transition-colors cursor-pointer ${
             activeTab === 'summary'
@@ -482,8 +506,8 @@ export function PersonalEventsBody({
                 </select>
               </label>
             </div>
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="flex-1 min-w-[220px] space-y-1">
+            <div className="space-y-2">
+              <label className="block space-y-1">
                 <span className="text-slate-600 dark:text-slate-300">شرح فعالیت / علت اضافه‌کار</span>
                 <input
                   type="text"
@@ -493,13 +517,20 @@ export function PersonalEventsBody({
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </label>
-              <button
-                type="submit"
-                disabled={otSubmitting}
-                className="px-5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
-              >
-                {otSubmitting ? 'در حال ثبت...' : 'ثبت اضافه‌کار'}
-              </button>
+              <SectionActionFooter
+                submitType="submit"
+                submitLabel="ثبت تغییرات"
+                cancelLabel="لغو تغییرات"
+                isSaving={otSubmitting}
+                onCancel={() => {
+                  setOtDate(todayIso);
+                  setOtStart('16:00');
+                  setOtEnd('19:00');
+                  setOtHours('3');
+                  setOtType('regular');
+                  setOtReason('');
+                }}
+              />
             </div>
           </form>
           )}
@@ -708,18 +739,20 @@ export function PersonalEventsBody({
               </label>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                فهرست جایگزین به صورت خودکار فقط همکاران هم‌واحد و هم‌ردیف سازمانی شما را نمایش می‌دهد.
-              </span>
-              <button
-                type="submit"
-                disabled={lsSubmitting}
-                className="px-5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
-              >
-                {lsSubmitting ? 'در حال ثبت...' : 'ثبت درخواست'}
-              </button>
-            </div>
+            <SectionActionFooter
+              submitType="submit"
+              submitLabel="ثبت تغییرات"
+              cancelLabel="لغو تغییرات"
+              isSaving={lsSubmitting}
+              onCancel={() => {
+                setLsType('leave');
+                setLsStartDate(todayIso);
+                setLsEndDate(todayIso);
+                setLsReplacementId('');
+                setLsReason('');
+              }}
+              hint="فهرست جایگزین فقط همکاران هم‌واحد و هم‌ردیف شما را نمایش می‌دهد."
+            />
           </form>
           )}
 
@@ -814,7 +847,334 @@ export function PersonalEventsBody({
         </div>
       )}
 
-      {/* TAB 3: MONTHLY SUMMARY, MULTI-FORMAT EXPORT & PRINT PDF */}
+      {/* TAB 3: UNIFIED PERSONAL REQUESTS & PARTS TRACKING */}
+      {activeTab === 'my_requests' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+              <div className="text-[11px] text-slate-500">کل درخواست‌ها</div>
+              <div className="text-lg font-bold font-mono-tabular mt-0.5">{d(myRequests?.summary?.total ?? 0)}</div>
+            </div>
+            <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-3">
+              <div className="text-[11px] text-amber-800 dark:text-amber-300">در حال پیگیری</div>
+              <div className="text-lg font-bold font-mono-tabular text-amber-700 dark:text-amber-300 mt-0.5">
+                {d(myRequests?.summary?.pending ?? 0)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+              <div className="text-[11px] text-slate-500">درخواست‌های انبار</div>
+              <div className="text-lg font-bold font-mono-tabular mt-0.5">
+                {d(myRequests?.summary?.part_requisitions_count ?? 0)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-3">
+              <div className="text-[11px] text-emerald-800 dark:text-emerald-300">قطعات تحویل‌شده</div>
+              <div className="text-lg font-bold font-mono-tabular text-emerald-700 dark:text-emerald-300 mt-0.5">
+                {d(myRequests?.summary?.delivered_parts_count ?? 0)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+              <div className="text-[11px] text-slate-500">درخواست‌های خرید</div>
+              <div className="text-lg font-bold font-mono-tabular mt-0.5">
+                {d(myRequests?.summary?.purchase_requests_count ?? 0)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+              <div className="text-[11px] text-slate-500">مرخصی / اضافه‌کار</div>
+              <div className="text-lg font-bold font-mono-tabular mt-0.5">
+                {d((myRequests?.summary?.leave_swaps_count ?? 0) + (myRequests?.summary?.overtime_count ?? 0))}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { key: 'all', label: 'همه درخواست‌ها' },
+                  { key: 'part_requisitions', label: `انبار (${d(myRequests?.part_requisitions?.length ?? 0)})` },
+                  { key: 'delivered_parts', label: `تحویل‌شده (${d(myRequests?.delivered_parts?.length ?? 0)})` },
+                  { key: 'purchase_requests', label: `خرید (${d(myRequests?.purchase_requests?.length ?? 0)})` },
+                  { key: 'leave_swaps', label: `مرخصی و جابه‌جایی (${d(myRequests?.leave_swaps?.length ?? 0)})` },
+                  { key: 'overtime', label: `اضافه‌کار (${d(myRequests?.overtime?.length ?? 0)})` },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setMyReqSection(item.key)}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-medium cursor-pointer ${
+                    myReqSection === item.key
+                      ? 'bg-blue-700 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={myReqSearch}
+              onChange={(e) => setMyReqSearch(e.target.value)}
+              placeholder="جستجو بر اساس شماره درخواست، کد/نام قطعه، دستگاه یا شرح..."
+              className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            />
+          </div>
+
+          {(() => {
+            const q = myReqSearch.trim().toLowerCase();
+            const matchQ = (fields: Array<string | number | null | undefined>) =>
+              !q || fields.some((f) => String(f ?? '').toLowerCase().includes(q));
+
+            const reqs = (myRequests?.part_requisitions ?? []).filter((r) =>
+              matchQ([r.req_number, r.part_code, r.part_name, r.asset_name, r.wo_number, r.notes, r.warehouse_doc_number]),
+            );
+            const deliv = (myRequests?.delivered_parts ?? []).filter((r) =>
+              matchQ([r.req_number, r.part_code, r.part_name, r.asset_name, r.warehouse_doc_number, r.delivered_by_name]),
+            );
+            const prs = (myRequests?.purchase_requests ?? []).filter((pr) =>
+              matchQ([pr.pr_number, pr.part_code, pr.part_name, pr.asset_name, pr.justification, pr.warehouse_doc_number]),
+            );
+            const lss = (myRequests?.leave_swaps ?? []).filter((ls) =>
+              matchQ([ls.request_type, ls.reason, ls.replacement_name, ls.start_date_jalali, ls.start_date]),
+            );
+            const ots = (myRequests?.overtime ?? []).filter((ot) =>
+              matchQ([ot.overtime_type, ot.reason, ot.work_order_number, ot.wo_number, ot.overtime_date_jalali]),
+            );
+
+            return (
+              <div className="space-y-4">
+                {(myReqSection === 'all' || myReqSection === 'part_requisitions') && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2.5">
+                    <div className="font-bold text-slate-900 dark:text-white">
+                      درخواست‌های قطعه و انبار من ({d(reqs.length)})
+                    </div>
+                    {reqs.length === 0 ? (
+                      <div className="text-slate-400 py-3 text-center">موردی یافت نشد.</div>
+                    ) : (
+                      <div className="space-y-2">
+                        {reqs.map((r) => (
+                          <div key={r.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono-tabular font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
+                                  {r.req_number}
+                                </span>
+                                <span className="font-semibold">
+                                  {r.part_name} ({r.part_code})
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  تعداد: {d(r.requested_qty)} {r.part_unit || 'عدد'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {r.warehouse_doc_number && (
+                                  <span className="font-mono-tabular text-[11px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                                    حواله: {r.warehouse_doc_number}
+                                  </span>
+                                )}
+                                <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-800 dark:bg-blue-950/50 dark:text-blue-300 text-[11px]">
+                                  {r.status === 'delivered'
+                                    ? 'تحویل‌شده'
+                                    : r.status === 'ready_for_store'
+                                      ? 'آماده تحویل انبار'
+                                      : r.status === 'rejected'
+                                        ? 'ردشده'
+                                        : 'در انتظار تایید'}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="text-[11px] text-slate-500 flex flex-wrap gap-3">
+                              {r.asset_name && <span>دستگاه: {r.asset_name}</span>}
+                              {r.wo_number && <span>دستور کار: {r.wo_number}</span>}
+                              <span>تاریخ: {r.created_at_jalali || formatDateTime(r.created_at, prefs)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(myReqSection === 'all' || myReqSection === 'delivered_parts') && (
+                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-white dark:bg-slate-900 p-3.5 space-y-2.5">
+                    <div className="font-bold text-emerald-900 dark:text-emerald-200">
+                      قطعات تحویل‌شده به من ({d(deliv.length)})
+                    </div>
+                    {deliv.length === 0 ? (
+                      <div className="text-slate-400 py-3 text-center">مورد تحویل‌شده‌ای ثبت نشده است.</div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead>
+                            <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                              <th className="py-2 px-2 text-right">شماره حواله</th>
+                              <th className="py-2 px-2 text-right">کد و نام قطعه</th>
+                              <th className="py-2 px-2 text-right">مقدار تحویلی</th>
+                              <th className="py-2 px-2 text-right">دستگاه / دستور کار</th>
+                              <th className="py-2 px-2 text-right">تاریخ تحویل</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                            {deliv.map((r) => (
+                              <tr key={r.id}>
+                                <td className="py-2 px-2 font-mono-tabular font-semibold">
+                                  {r.warehouse_doc_number || r.req_number}
+                                </td>
+                                <td className="py-2 px-2">
+                                  {r.part_name} ({r.part_code})
+                                </td>
+                                <td className="py-2 px-2 font-mono-tabular text-emerald-700 dark:text-emerald-300 font-semibold">
+                                  {d(r.delivered_qty || r.requested_qty)} {r.part_unit || 'عدد'}
+                                </td>
+                                <td className="py-2 px-2 text-slate-500">
+                                  {r.asset_name || '—'} {r.wo_number ? `(${r.wo_number})` : ''}
+                                </td>
+                                <td className="py-2 px-2 font-mono-tabular text-slate-500">
+                                  {r.delivered_at_jalali || formatDateTime(r.delivered_at || r.created_at, prefs)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(myReqSection === 'all' || myReqSection === 'purchase_requests') && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2.5">
+                    <div className="font-bold text-slate-900 dark:text-white">
+                      درخواست‌های خرید من ({d(prs.length)})
+                    </div>
+                    {prs.length === 0 ? (
+                      <div className="text-slate-400 py-3 text-center">درخواست خریدی ثبت نشده است.</div>
+                    ) : (
+                      <div className="space-y-2">
+                        {prs.map((pr) => (
+                          <div key={pr.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono-tabular font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">
+                                  {pr.pr_number}
+                                </span>
+                                <span className="font-semibold">
+                                  {pr.part_name} {pr.part_code ? `(${pr.part_code})` : ''}
+                                </span>
+                                <span className="text-[11px] text-slate-500">
+                                  تعداد: {d(pr.requested_qty)} {pr.unit}
+                                </span>
+                              </div>
+                              <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 text-[11px]">
+                                {pr.status === 'received'
+                                  ? `دریافت شده (${pr.warehouse_doc_number || ''})`
+                                  : pr.status === 'ready_for_receive'
+                                    ? 'آماده دریافت در انبار'
+                                    : pr.status === 'rejected'
+                                      ? 'رد شده'
+                                      : 'در جریان تایید'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 flex flex-wrap gap-3">
+                              {pr.asset_name && <span>دستگاه: {pr.asset_name}</span>}
+                              {pr.justification && <span>توجیه: {pr.justification}</span>}
+                              <span>تاریخ: {pr.created_at_jalali || formatDateTime(pr.created_at, prefs)}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(myReqSection === 'all' || myReqSection === 'leave_swaps') && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2.5">
+                    <div className="font-bold text-slate-900 dark:text-white">
+                      مرخصی و جابه‌جایی شیفت من ({d(lss.length)})
+                    </div>
+                    {lss.length === 0 ? (
+                      <div className="text-slate-400 py-3 text-center">موردی ثبت نشده است.</div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {lss.map((ls) => {
+                          const st = STATUS_BADGE[ls.status] ?? STATUS_BADGE.pending;
+                          return (
+                            <div
+                              key={ls.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2"
+                            >
+                              <div>
+                                <span className="font-semibold">
+                                  {ls.request_type === 'swap' ? 'جابه‌جایی شیفت' : 'مرخصی'}
+                                </span>{' '}
+                                ·{' '}
+                                <span className="font-mono-tabular">
+                                  {ls.start_date_jalali || formatDate(ls.start_date, prefs)} تا{' '}
+                                  {ls.end_date_jalali || formatDate(ls.end_date, prefs)}
+                                </span>
+                                {ls.replacement_name && (
+                                  <span className="text-[11px] text-slate-500 mr-2">
+                                    جایگزین: {ls.replacement_name}
+                                  </span>
+                                )}
+                                {ls.reason && <span className="text-[11px] text-slate-500 mr-2">— {ls.reason}</span>}
+                              </div>
+                              <span className={`px-2 py-0.5 rounded border text-[10px] font-medium ${st.cls}`}>
+                                {st.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(myReqSection === 'all' || myReqSection === 'overtime') && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-2.5">
+                    <div className="font-bold text-slate-900 dark:text-white">
+                      درخواست‌های اضافه‌کار من ({d(ots.length)})
+                    </div>
+                    {ots.length === 0 ? (
+                      <div className="text-slate-400 py-3 text-center">موردی ثبت نشده است.</div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {ots.map((ot) => {
+                          const st = STATUS_BADGE[ot.status] ?? STATUS_BADGE.pending;
+                          return (
+                            <div
+                              key={ot.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2"
+                            >
+                              <div>
+                                <span className="font-semibold">
+                                  {OVERTIME_TYPE_LABELS[ot.overtime_type] ?? ot.overtime_type}
+                                </span>{' '}
+                                ·{' '}
+                                <span className="font-mono-tabular">
+                                  {ot.overtime_date_jalali || formatDate(ot.overtime_date || ot.work_date, prefs)}
+                                </span>{' '}
+                                · <span className="font-mono-tabular">{d(ot.hours)} ساعت</span>
+                                {ot.reason && <span className="text-[11px] text-slate-500 mr-2">— {ot.reason}</span>}
+                              </div>
+                              <span className={`px-2 py-0.5 rounded border text-[10px] font-medium ${st.cls}`}>
+                                {st.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* TAB 4: MONTHLY SUMMARY, MULTI-FORMAT EXPORT & PRINT PDF */}
       {activeTab === 'summary' && (
         <div className="space-y-5">
           {/* Print Header (visible on print/PDF) */}

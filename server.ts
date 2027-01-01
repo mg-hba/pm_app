@@ -48,7 +48,7 @@ function isForbiddenSourcePath(reqPath: string): boolean {
 }
 
 function startPythonBackend(): ChildProcess {
-  const proc = spawn('python3', ['main0.0.0.5.py', '--host', '127.0.0.1', '--port', String(PYTHON_PORT), '--stdlib'], {
+  const proc = spawn('python3', ['main0.0.0.5.1.py', '--host', '127.0.0.1', '--port', String(PYTHON_PORT), '--stdlib'], {
     cwd: process.cwd(),
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env },

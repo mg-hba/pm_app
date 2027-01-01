@@ -4,6 +4,7 @@ import type {
   ApiKeyItem,
   AppLogEntry,
   ApprovalChainStep,
+  ArchiveListResponse,
   AssetLevelDefinition,
   AssetNode,
   AssetResponsibility,
@@ -11,10 +12,12 @@ import type {
   AttachmentItem,
   AuthStatusResponse,
   BomCascadeResponse,
+  ClosureSettings,
   ConsumedPartRef,
   CustomFieldDefinition,
   DashboardData,
   DeveloperOverview,
+  DocumentEditHistoryEntry,
   EmDispatchPreview,
   EmLog,
   EquipmentTypeItem,
@@ -24,6 +27,7 @@ import type {
   LeaveSwapItem,
   LogGroupItem,
   MonthlyPersonnelSummary,
+  MyAllRequestsResponse,
   NotificationItem,
   OrgRole,
   OrgUnit,
@@ -567,12 +571,60 @@ export const api = {
     return requestJson(`/api/action-templates/${id}`, { method: 'DELETE' });
   },
 
-  listWorkOrders(status = 'all'): Promise<{ items: WorkOrder[] }> {
-    return requestJson(`/api/work-orders?status=${encodeURIComponent(status)}`);
+  listWorkOrders(status = 'all', includeArchived = false): Promise<{ items: WorkOrder[] }> {
+    const sp = new URLSearchParams({ status });
+    if (includeArchived) sp.set('include_archived', 'true');
+    return requestJson(`/api/work-orders?${sp.toString()}`);
   },
 
   createWorkOrder(payload: Record<string, unknown>): Promise<{ item: WorkOrder }> {
     return requestJson('/api/work-orders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateWorkOrder(id: number, payload: Record<string, unknown>): Promise<{ item: WorkOrder }> {
+    return requestJson(`/api/work-orders/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  logWorkOrderProgress(
+    id: number,
+    payload: { note?: string; hours_spent?: number; selected_actions?: string[]; consumed_parts?: ConsumedPartRef[] },
+  ): Promise<{ item: WorkOrder }> {
+    return requestJson(`/api/work-orders/${id}/progress`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  submitWorkOrderClosure(id: number, payload?: Record<string, unknown>): Promise<{ item: WorkOrder }> {
+    return requestJson(`/api/work-orders/${id}/submit-closure`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    });
+  },
+
+  reviewWorkOrderClosure(
+    id: number,
+    decision: 'approve' | 'reject',
+    notes = '',
+  ): Promise<{ item: WorkOrder }> {
+    return requestJson(`/api/work-orders/${id}/review-closure`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, notes }),
+    });
+  },
+
+  getClosureSettings(): Promise<{ settings: ClosureSettings }> {
+    return requestJson('/api/closure/settings');
+  },
+
+  saveClosureSettings(payload: Partial<ClosureSettings>): Promise<{ settings: ClosureSettings }> {
+    return requestJson('/api/closure/settings', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -641,9 +693,31 @@ export const api = {
   },
 
   // ---------------- Storekeeper, Warehouse Docs, Audits, Requisitions & Purchase Requests ----------------
-  listWarehouseDocuments(docType = ''): Promise<{ items: WarehouseDocumentItem[] }> {
-    const qs = docType && docType !== 'all' ? `?doc_type=${encodeURIComponent(docType)}` : '';
-    return requestJson(`/api/warehouse/documents${qs}`);
+  listWarehouseDocuments(
+    docTypeOrParams?:
+      | string
+      | {
+          doc_type?: string;
+          search?: string;
+          part_code?: string;
+          part_name?: string;
+          org_unit?: string;
+          asset_query?: string;
+        },
+  ): Promise<{ items: WarehouseDocumentItem[] }> {
+    const sp = new URLSearchParams();
+    if (typeof docTypeOrParams === 'string') {
+      if (docTypeOrParams && docTypeOrParams !== 'all') sp.set('doc_type', docTypeOrParams);
+    } else if (docTypeOrParams) {
+      if (docTypeOrParams.doc_type && docTypeOrParams.doc_type !== 'all') sp.set('doc_type', docTypeOrParams.doc_type);
+      if (docTypeOrParams.search) sp.set('search', docTypeOrParams.search);
+      if (docTypeOrParams.part_code) sp.set('part_code', docTypeOrParams.part_code);
+      if (docTypeOrParams.part_name) sp.set('part_name', docTypeOrParams.part_name);
+      if (docTypeOrParams.org_unit) sp.set('org_unit', docTypeOrParams.org_unit);
+      if (docTypeOrParams.asset_query) sp.set('asset_query', docTypeOrParams.asset_query);
+    }
+    const qs = sp.toString();
+    return requestJson(`/api/warehouse/documents${qs ? `?${qs}` : ''}`);
   },
 
   createWarehouseDocument(payload: {
@@ -694,11 +768,19 @@ export const api = {
     work_order_id?: number;
     status?: string;
     for_storekeeper?: boolean;
+    part_code?: string;
+    part_name?: string;
+    org_unit?: string;
+    asset_query?: string;
   }): Promise<{ items: PartRequisitionItem[] }> {
     const sp = new URLSearchParams();
     if (params?.work_order_id) sp.set('work_order_id', String(params.work_order_id));
     if (params?.status) sp.set('status', params.status);
     if (params?.for_storekeeper) sp.set('for_storekeeper', 'true');
+    if (params?.part_code) sp.set('part_code', params.part_code);
+    if (params?.part_name) sp.set('part_name', params.part_name);
+    if (params?.org_unit) sp.set('org_unit', params.org_unit);
+    if (params?.asset_query) sp.set('asset_query', params.asset_query);
     const qs = sp.toString();
     return requestJson(`/api/part-requisitions${qs ? `?${qs}` : ''}`);
   },
@@ -733,10 +815,21 @@ export const api = {
     });
   },
 
-  listPurchaseRequests(params?: { status?: string; for_storekeeper?: boolean }): Promise<{ items: PurchaseRequestItem[] }> {
+  listPurchaseRequests(params?: {
+    status?: string;
+    for_storekeeper?: boolean;
+    part_code?: string;
+    part_name?: string;
+    org_unit?: string;
+    asset_query?: string;
+  }): Promise<{ items: PurchaseRequestItem[] }> {
     const sp = new URLSearchParams();
     if (params?.status) sp.set('status', params.status);
     if (params?.for_storekeeper) sp.set('for_storekeeper', 'true');
+    if (params?.part_code) sp.set('part_code', params.part_code);
+    if (params?.part_name) sp.set('part_name', params.part_name);
+    if (params?.org_unit) sp.set('org_unit', params.org_unit);
+    if (params?.asset_query) sp.set('asset_query', params.asset_query);
     const qs = sp.toString();
     return requestJson(`/api/purchase-requests${qs ? `?${qs}` : ''}`);
   },
@@ -780,8 +873,8 @@ export const api = {
   },
 
   // ---------------- EM Logs & Shift-Aware Auto-Dispatch ----------------
-  listEmLogs(): Promise<{ items: EmLog[] }> {
-    return requestJson('/api/em-logs');
+  listEmLogs(includeArchived = false): Promise<{ items: EmLog[] }> {
+    return requestJson(`/api/em-logs${includeArchived ? '?include_archived=true' : ''}`);
   },
 
   previewEmDispatch(
@@ -806,6 +899,34 @@ export const api = {
     });
   },
 
+  updateEmLog(id: number, payload: Record<string, unknown>): Promise<{ item: EmLog }> {
+    return requestJson(`/api/em-logs/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  logEmProgress(
+    id: number,
+    payload: { note?: string; hours_spent?: number },
+  ): Promise<{ item: EmLog }> {
+    return requestJson(`/api/em-logs/${id}/progress`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  reviewEmClosure(
+    id: number,
+    decision: 'approve' | 'reject',
+    notes = '',
+  ): Promise<{ item: EmLog }> {
+    return requestJson(`/api/em-logs/${id}/review-closure`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, notes }),
+    });
+  },
+
   resolveEmLog(
     emId: number,
     payloadOrAction:
@@ -820,6 +941,8 @@ export const api = {
           notes?: string;
           resolved_by_id?: number;
           resolved_by_name?: string;
+          closure_chain?: unknown[];
+          bypass_closure_chain?: boolean;
         },
     endedAt?: string,
   ): Promise<{ item: EmLog }> {
@@ -1012,6 +1135,40 @@ export const api = {
     if (params?.month) sp.set('month', String(params.month));
     const qs = sp.toString();
     return requestJson(`/api/personal-events/monthly-summary${qs ? `?${qs}` : ''}`);
+  },
+
+  getMyAllRequests(): Promise<MyAllRequestsResponse> {
+    return requestJson('/api/personal-events/my-requests');
+  },
+
+  getArchiveRecords(params?: {
+    category?: string;
+    action_type?: string;
+    search?: string;
+    date_from?: string;
+    date_to?: string;
+    limit?: number;
+  }): Promise<ArchiveListResponse> {
+    const sp = new URLSearchParams();
+    if (params?.category) sp.set('category', params.category);
+    if (params?.action_type) sp.set('action_type', params.action_type);
+    if (params?.search) sp.set('search', params.search);
+    if (params?.date_from) sp.set('date_from', params.date_from);
+    if (params?.date_to) sp.set('date_to', params.date_to);
+    if (params?.limit) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return requestJson(`/api/archive${qs ? `?${qs}` : ''}`);
+  },
+
+  getEditHistory(
+    entityType: 'work_order' | 'em_log' | string,
+    entityId: number,
+  ): Promise<{ items: DocumentEditHistoryEntry[] }> {
+    const sp = new URLSearchParams({
+      entity_type: entityType,
+      entity_id: String(entityId),
+    });
+    return requestJson(`/api/edit-history?${sp.toString()}`);
   },
 
   exportPersonalEventsReport(params: {

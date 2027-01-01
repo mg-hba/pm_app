@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .archive_repo import ArchiveRepository
 from .connection import get_connection
 from .forensic_logger import log_event
 from .jalali_util import iso_to_jalali_str, normalize_to_iso_date
@@ -77,6 +78,19 @@ class AdminAffairsRepository:
                     json.dumps(updated, ensure_ascii=False),
                     int(user["id"]) if user and user.get("id") else None,
                 ),
+            )
+            ArchiveRepository.record_archive(
+                conn,
+                category="personnel_admin",
+                action_type="edited",
+                entity_type="admin_settings",
+                entity_id=0,
+                doc_number="ADM-SET",
+                title="تغییر تنظیمات امور اداری",
+                summary="به‌روزرسانی سقف اضافه‌کار، ساعات کار روزانه و قواعد اداری",
+                actor_user=user,
+                channel="form_edit",
+                details={"monthly_overtime_cap_hours": updated["monthly_overtime_cap_hours"], "default_daily_work_hours": updated["default_daily_work_hours"]},
             )
         log_event(
             "INFO",
@@ -197,6 +211,19 @@ class AdminAffairsRepository:
                     str(payload.get("disciplinary_notes") or "").strip(),
                     int(actor_user["id"]) if actor_user and actor_user.get("id") else None,
                 ),
+            )
+            ArchiveRepository.record_archive(
+                conn,
+                category="personnel_admin",
+                action_type="edited",
+                entity_type="personnel_dossier",
+                entity_id=pid,
+                doc_number=f"DOS-{pid}",
+                title=f"به‌روزرسانی پرونده پرسنلی #{pid}",
+                summary="ثبت یا ویرایش اطلاعات پرونده اداری پرسنل",
+                actor_user=actor_user,
+                channel="form_edit",
+                details={"target_personnel_id": pid, "contract_type": str(payload.get("contract_type") or "")},
             )
 
         log_event(

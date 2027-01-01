@@ -3,16 +3,19 @@ import { api } from '../../api/client';
 import type {
   AssetNode,
   AttachmentItem,
+  ClosureSettings,
   CustomFieldDefinition,
+  DocumentEditHistoryEntry,
   EmDispatchPreview,
   EmLog,
   FormId,
   PersonnelMember,
   SparePart,
 } from '../../types/pm';
-import { canUserDo, DEFAULT_PREFS, formatDateTime, type UserLocalePrefs } from '../../i18n';
+import { canUserDo, DEFAULT_PREFS, formatDateTime, formatDigits, type UserLocalePrefs } from '../../i18n';
 import { getCurrentTehranDateTimeLocal } from '../../utils/jalali';
 import { JalaliDatePicker, JalaliDateTimePicker } from '../JalaliDatePicker';
+import { SectionActionFooter } from '../SectionActionFooter';
 import { SectionDataTools } from '../SectionDataTools';
 import { TreeBrowser } from '../TreeBrowser';
 
@@ -24,6 +27,7 @@ interface EmLogsBodyProps {
   spareParts?: SparePart[];
   initialAttachments?: AttachmentItem[];
   customFields?: CustomFieldDefinition[];
+  initialClosureSettings?: ClosureSettings;
   currentUser?: PersonnelMember | null;
   disciplines?: string[];
   hidePartsDetail?: boolean;
@@ -117,6 +121,30 @@ export function EmLogsBody({
   const [resWorkHours, setResWorkHours] = useState<number>(1);
   const [resEndedAt, setResEndedAt] = useState(getCurrentTehranDateTimeLocal);
 
+  // Archive toggle + Edit / Progress / Audit History / Closure Review per EM
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [creatingEm, setCreatingEm] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editFailureMode, setEditFailureMode] = useState('');
+  const [editRootCause, setEditRootCause] = useState('');
+  const [editActionTaken, setEditActionTaken] = useState('');
+  const [editReportedBy, setEditReportedBy] = useState('');
+  const [editStartedAt, setEditStartedAt] = useState('');
+  const [editEndedAt, setEditEndedAt] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [progressId, setProgressId] = useState<number | null>(null);
+  const [progressNote, setProgressNote] = useState('');
+  const [progressHours, setProgressHours] = useState<number>(0.5);
+  const [savingProgress, setSavingProgress] = useState(false);
+
+  const [historyOpenId, setHistoryOpenId] = useState<number | null>(null);
+  const [historyItems, setHistoryItems] = useState<Record<number, DocumentEditHistoryEntry[]>>({});
+  const [historyLoadingId, setHistoryLoadingId] = useState<number | null>(null);
+  const [closureNotesByEm, setClosureNotesByEm] = useState<Record<number, string>>({});
+  const [reviewingClosureId, setReviewingClosureId] = useState<number | null>(null);
+
   useEffect(() => {
     if (personnelList.length === 0) {
       void api
@@ -149,11 +177,15 @@ export function EmLogsBody({
     };
   }, [assetNodeId, selectedDisciplines, startedAt]);
 
-  const reload = async () => {
-    const [res, attRes] = await Promise.all([api.listEmLogs(), api.listAttachments('em_log')]);
+  const reload = async (withArchived = includeArchived) => {
+    const [res, attRes] = await Promise.all([api.listEmLogs(withArchived), api.listAttachments('em_log')]);
     setLogs(res.items);
     setAttachments(attRes.items);
   };
+
+  useEffect(() => {
+    void reload(includeArchived);
+  }, [includeArchived]);
 
   const handleUploadAttachment = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -182,16 +214,17 @@ export function EmLogsBody({
     setTaggedIds((prev) => (prev.includes(pid) ? prev.filter((x) => x !== pid) : [...prev, pid]));
   };
 
-  useEffect(() => {
-    onRegisterSave(async () => {
-      if (!canCreateEm) {
-        onNotifyError('شما مجوز ثبت خرابی جدید در این بخش را ندارید.');
-        return;
-      }
-      if (!title.trim()) {
-        onNotifyError('شرح خرابی اضطراری را وارد کنید.');
-        return;
-      }
+  const submitNewEmLog = async () => {
+    if (!canCreateEm) {
+      onNotifyError('شما مجوز ثبت خرابی جدید در این بخش را ندارید.');
+      return;
+    }
+    if (!title.trim()) {
+      onNotifyError('شرح خرابی اضطراری را وارد کنید.');
+      return;
+    }
+    setCreatingEm(true);
+    try {
       const finalReporter = reportedBy === '__custom__' ? reportedByCustom.trim() : reportedBy;
       const res = await api.createEmLog({
         asset_node_id: assetNodeId,
@@ -217,20 +250,33 @@ export function EmLogsBody({
       setTxKey(generateTxKey());
       await reload();
       onDataMutated();
+      const docPart = res.item.doc_number ? ` (شماره سند: ${res.item.doc_number})` : '';
       const notifMsg = res.item.notifications_sent
-        ? ` و برای ${res.item.notifications_sent} نفر (تکنیسین‌های تگ‌شده و مدیران بالادستی) اعلان ارسال شد.`
+        ? ` و برای ${res.item.notifications_sent} نفر اعلان ارسال شد.`
         : '';
-      onNotifySaved(`گزارش توقف اضطراری ثبت و دستور کار تعمیرات صادر شد${notifMsg}`);
-    });
+      onNotifySaved(`گزارش توقف اضطراری${docPart} ثبت و دستور کار تعمیرات صادر شد${notifMsg}`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت خرابی اضطراری');
+    } finally {
+      setCreatingEm(false);
+    }
+  };
+
+  const resetNewEmForm = () => {
+    setTitle('');
+    setFailureMode('');
+    setRootCause('');
+    setActionTaken('');
+    setEndedAt('');
+    setCustomValues({});
+    setTxKey(generateTxKey());
+  };
+
+  useEffect(() => {
+    onRegisterSave(submitNewEmLog);
 
     onRegisterCancel(() => {
-      setTitle('');
-      setFailureMode('');
-      setRootCause('');
-      setActionTaken('');
-      setEndedAt('');
-      setCustomValues({});
-      setTxKey(generateTxKey());
+      resetNewEmForm();
       onNotifySaved('فرم خرابی بازنشانی شد.');
     });
   }, [
@@ -260,18 +306,125 @@ export function EmLogsBody({
       onNotifyError('شرح اقدام انجام‌شده برای پایان توقف را وارد کنید.');
       return;
     }
-    await api.resolveEmLog(em.id, {
-      action_taken: resActionTaken.trim(),
-      root_cause: resRootCause.trim(),
-      work_hours: resWorkHours,
-      ended_at: resEndedAt,
-    });
-    setResolvingId(null);
-    setResActionTaken('');
-    setResRootCause('');
-    await reload();
-    onDataMutated();
-    onNotifySaved(`فرم پایان توقف «${em.title}» ثبت، وضعیت تجهیز فعال و گزارش کار صادر شد.`);
+    try {
+      const res = await api.resolveEmLog(em.id, {
+        action_taken: resActionTaken.trim(),
+        root_cause: resRootCause.trim(),
+        work_hours: resWorkHours,
+        ended_at: resEndedAt,
+      });
+      setResolvingId(null);
+      setResActionTaken('');
+      setResRootCause('');
+      await reload();
+      onDataMutated();
+      if (res.item.closure_status === 'pending_closure') {
+        onNotifySaved(`فرم پایان توقف «${em.title}» ثبت و برای تایید سلسله‌مراتب ارسال شد.`);
+      } else {
+        onNotifySaved(`فرم پایان توقف «${em.title}» ثبت، وضعیت تجهیز فعال و پرونده بایگانی شد.`);
+      }
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت فرم پایان توقف');
+    }
+  };
+
+  const handleStartEditEm = (em: EmLog) => {
+    setEditingId(em.id);
+    setEditTitle(em.title);
+    setEditFailureMode(em.failure_mode || '');
+    setEditRootCause(em.root_cause || '');
+    setEditActionTaken(em.action_taken || '');
+    setEditReportedBy(em.reported_by || '');
+    setEditStartedAt(em.started_at || '');
+    setEditEndedAt(em.ended_at || '');
+  };
+
+  const handleSaveEditEm = async (em: EmLog) => {
+    if (!editTitle.trim()) {
+      onNotifyError('عنوان خرابی نمی‌تواند خالی باشد.');
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      await api.updateEmLog(em.id, {
+        title: editTitle.trim(),
+        failure_mode: editFailureMode.trim(),
+        root_cause: editRootCause.trim(),
+        action_taken: editActionTaken.trim(),
+        reported_by: editReportedBy.trim(),
+        started_at: editStartedAt || em.started_at,
+        ended_at: editEndedAt || null,
+      });
+      setEditingId(null);
+      await reload();
+      if (historyOpenId === em.id) {
+        const hist = await api.getEditHistory('em_log', em.id);
+        setHistoryItems((prev) => ({ ...prev, [em.id]: hist.items }));
+      }
+      onDataMutated();
+      onNotifySaved(`تغییرات سند ${em.doc_number || `#${em.id}`} ثبت و در تاریخچه ویرایش ذخیره شد.`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ویرایش گزارش خرابی');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleSaveProgressEm = async (em: EmLog) => {
+    if (!progressNote.trim()) {
+      onNotifyError('شرح پیشرفت کار انجام‌شده را وارد کنید.');
+      return;
+    }
+    setSavingProgress(true);
+    try {
+      await api.logEmProgress(em.id, { note: progressNote.trim(), hours_spent: progressHours || 0 });
+      setProgressId(null);
+      setProgressNote('');
+      await reload();
+      onDataMutated();
+      onNotifySaved(`پیشرفت کار برای سند ${em.doc_number || `#${em.id}`} ثبت شد.`);
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در ثبت پیشرفت کار');
+    } finally {
+      setSavingProgress(false);
+    }
+  };
+
+  const toggleEditHistory = async (emId: number) => {
+    if (historyOpenId === emId) {
+      setHistoryOpenId(null);
+      return;
+    }
+    setHistoryOpenId(emId);
+    setHistoryLoadingId(emId);
+    try {
+      const res = await api.getEditHistory('em_log', emId);
+      setHistoryItems((prev) => ({ ...prev, [emId]: res.items }));
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در دریافت تاریخچه ویرایش');
+    } finally {
+      setHistoryLoadingId(null);
+    }
+  };
+
+  const handleReviewClosure = async (em: EmLog, decision: 'approve' | 'reject') => {
+    setReviewingClosureId(em.id);
+    try {
+      const res = await api.reviewEmClosure(em.id, decision, closureNotesByEm[em.id] || '');
+      await reload();
+      onDataMutated();
+      if (decision === 'reject') {
+        onNotifySaved(`پرونده ${em.doc_number || `#${em.id}`} برای اصلاح عودت داده شد.`);
+      } else if (res.item.is_archived) {
+        onNotifySaved(`تایید نهایی انجام شد؛ سند ${em.doc_number || `#${em.id}`} به بایگانی و گزارش کار منتقل گردید.`);
+      } else {
+        onNotifySaved(`مرحله تایید بستن سند ${em.doc_number || `#${em.id}`} ثبت شد.`);
+      }
+    } catch (err) {
+      onNotifyError(err instanceof Error ? err.message : 'خطا در بررسی تایید بستن');
+    } finally {
+      setReviewingClosureId(null);
+    }
   };
 
   return (
@@ -503,21 +656,79 @@ export function EmLogsBody({
               ))}
             </div>
           )}
+
+          <SectionActionFooter
+            submitLabel="ثبت توقف اضطراری"
+            isSaving={creatingEm}
+            onSubmit={() => void submitNewEmLog()}
+            onCancel={resetNewEmForm}
+          />
         </div>
         )}
 
         <div className={`${canCreateEm ? 'lg:col-span-7' : 'lg:col-span-12'} space-y-3`}>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5">
+            <span className="font-semibold text-slate-800 dark:text-slate-100">
+              لیست ثبت‌نام‌ها و سوابق خرابی اضطراری ({formatDigits(logs.length, prefs.digits)})
+            </span>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-600 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={includeArchived}
+                onChange={(e) => setIncludeArchived(e.target.checked)}
+              />
+              <span>نمایش موارد بسته‌شده و بایگانی</span>
+            </label>
+          </div>
+
+          {logs.length === 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-slate-500">
+              توقف یا خرابی بازی در لیست فعال وجود ندارد.
+            </div>
+          )}
+
           {logs.map((em) => {
             const isResolvingThis = resolvingId === em.id;
+            const isEditingThis = editingId === em.id;
+            const isProgressThis = progressId === em.id;
+            const isHistoryOpen = historyOpenId === em.id;
+            const canEditThis = Boolean(em.can_user_edit ?? canEditEm);
+            const canProgressThis = Boolean(em.can_user_progress ?? canEditEm);
+            const closureBadge =
+              em.closure_status === 'closed_archived' || em.is_archived
+                ? { label: 'بسته‌شده و بایگانی', cls: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300' }
+                : em.closure_status === 'pending_closure'
+                  ? { label: 'در انتظار تایید بستن', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' }
+                  : em.closure_status === 'rejected'
+                    ? { label: 'عودت برای اصلاح', cls: 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300' }
+                    : null;
+
             return (
               <div
                 key={em.id}
-                className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-white dark:bg-slate-900 space-y-2"
+                className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 bg-white dark:bg-slate-900 space-y-2.5"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="font-semibold text-sm text-slate-900 dark:text-slate-100">{em.title}</div>
-                    <div className="text-slate-500 dark:text-slate-400">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {em.doc_number && (
+                        <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 font-mono-tabular text-[11px] font-semibold">
+                          سند: {em.doc_number}
+                        </span>
+                      )}
+                      <span className="font-semibold text-sm text-slate-900 dark:text-slate-100">{em.title}</span>
+                      {(em.edit_count ?? 0) > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 text-[10px] font-medium">
+                          {formatDigits(em.edit_count ?? 0, prefs.digits)} بار ویرایش
+                        </span>
+                      )}
+                      {closureBadge && (
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-medium ${closureBadge.cls}`}>
+                          {closureBadge.label}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-slate-500 dark:text-slate-400 mt-0.5">
                       {em.asset_name} (<span className="font-mono-tabular">{em.asset_code}</span>) · گزارش‌دهنده:{' '}
                       {em.reported_by || 'نامشخص'}
                       {em.wo_number ? ` · دستور کار: ${em.wo_number}` : ''}
@@ -532,8 +743,8 @@ export function EmLogsBody({
                       {em.ended_at ? 'رفع‌شده' : 'توقف فعال'}
                     </span>
                     <div className="font-mono-tabular text-slate-500 dark:text-slate-400">
-                      {em.downtime_minutes} دقیقه توقف
-                      {em.work_hours ? ` · ${em.work_hours} ساعت تعمیر` : ''}
+                      {formatDigits(em.downtime_minutes, prefs.digits)} دقیقه توقف
+                      {em.work_hours ? ` · ${formatDigits(em.work_hours, prefs.digits)} ساعت تعمیر` : ''}
                     </div>
                   </div>
                 </div>
@@ -559,12 +770,90 @@ export function EmLogsBody({
                   </div>
                 )}
 
+                {/* Progress Notes Timeline */}
+                {em.progress_notes && em.progress_notes.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2.5 space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      گزارش پیشرفت کارها ({formatDigits(em.progress_notes.length, prefs.digits)}):
+                    </div>
+                    {em.progress_notes.map((pn, idx) => (
+                      <div key={idx} className="text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap gap-2">
+                        <span className="font-medium">{pn.actor_name}</span>
+                        <span>· {pn.note}</span>
+                        {pn.hours_spent ? (
+                          <span className="font-mono-tabular text-blue-700 dark:text-blue-400">
+                            ({formatDigits(pn.hours_spent, prefs.digits)} ساعت)
+                          </span>
+                        ) : null}
+                        <span className="font-mono-tabular text-slate-400">
+                          {pn.created_at_jalali || formatDateTime(pn.created_at, prefs, true)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Closure Approval Chain Pipeline */}
+                {em.closure_steps && em.closure_steps.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50/40 dark:bg-amber-950/20 p-2.5 space-y-2">
+                    <div className="text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                      مراحل تایید بستن پرونده و ارسال به بایگانی:
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {em.closure_steps.map((st) => (
+                        <span
+                          key={st.order}
+                          className={`px-2 py-0.5 rounded border text-[10px] ${
+                            st.status === 'approved'
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                              : st.status === 'rejected'
+                                ? 'border-red-300 bg-red-50 text-red-800 dark:bg-red-950/50 dark:text-red-300'
+                                : 'border-slate-300 bg-white text-slate-600 dark:bg-slate-900 dark:text-slate-300'
+                          }`}
+                        >
+                          {formatDigits(st.order, prefs.digits)}. {st.stage_title} (
+                          {st.actor_name || st.candidate_names.join(' / ') || 'مدیر مربوطه'})
+                        </span>
+                      ))}
+                    </div>
+                    {em.can_approve_closure_stage && (
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={closureNotesByEm[em.id] ?? ''}
+                          onChange={(e) =>
+                            setClosureNotesByEm((prev) => ({ ...prev, [em.id]: e.target.value }))
+                          }
+                          placeholder="یادداشت تایید یا دلیل عودت..."
+                          className="flex-1 min-w-[160px] px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={reviewingClosureId === em.id}
+                          onClick={() => void handleReviewClosure(em, 'approve')}
+                          className="px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          تایید بستن پرونده
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewingClosureId === em.id}
+                          onClick={() => void handleReviewClosure(em, 'reject')}
+                          className="px-3 py-1 rounded-lg bg-red-700 hover:bg-red-800 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          عودت برای اصلاح
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <span className="font-mono-tabular text-[11px] text-slate-400">
                     شروع: {formatDateTime(em.started_at, prefs, true)}
                     {em.ended_at ? ` · پایان: ${formatDateTime(em.ended_at, prefs, true)}` : ''}
                   </span>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {em.work_order_id && canViewWorkOrders && onOpenRelatedForm && (
                       <button
                         type="button"
@@ -580,6 +869,35 @@ export function EmLogsBody({
                         دستور کار ({em.wo_number || `#${em.work_order_id}`}) و درخواست قطعه
                       </button>
                     )}
+                    {canEditThis && (
+                      <button
+                        type="button"
+                        onClick={() => (isEditingThis ? setEditingId(null) : handleStartEditEm(em))}
+                        className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        {isEditingThis ? 'بستن ویرایش' : 'ویرایش سند'}
+                      </button>
+                    )}
+                    {canProgressThis && !em.is_archived && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProgressId(isProgressThis ? null : em.id);
+                          setProgressNote('');
+                          setProgressHours(0.5);
+                        }}
+                        className="px-2.5 py-1 rounded border border-blue-300 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/30 cursor-pointer"
+                      >
+                        ثبت پیشرفت
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void toggleEditHistory(em.id)}
+                      className="px-2.5 py-1 rounded border border-purple-300 dark:border-purple-800 text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-950/30 cursor-pointer"
+                    >
+                      {isHistoryOpen ? 'بستن تاریخچه' : 'تاریخچه ویرایش‌ها'}
+                    </button>
                     {canEditEm && (
                       <button
                         type="button"
@@ -589,10 +907,10 @@ export function EmLogsBody({
                         }}
                         className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                       >
-                        + پیوست عکس/فایل ({attachments.filter((a) => a.entity_id === em.id).length})
+                        + پیوست ({formatDigits(attachments.filter((a) => a.entity_id === em.id).length, prefs.digits)})
                       </button>
                     )}
-                    {!em.ended_at && canEditEm && (
+                    {!em.ended_at && (canEditEm || canProgressThis) && (
                       <button
                         type="button"
                         onClick={() => {
@@ -631,10 +949,169 @@ export function EmLogsBody({
                   </div>
                 )}
 
+                {/* Inline Edit Form */}
+                {isEditingThis && (
+                  <div className="mt-2 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/40 dark:bg-blue-950/20 p-3 space-y-2.5">
+                    <div className="font-semibold text-blue-900 dark:text-blue-200">
+                      ویرایش گزارش توقف ({em.doc_number || `#${em.id}`}) — با ثبت کامل در تاریخچه تغییرات
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label className="block space-y-1 sm:col-span-2">
+                        <span>عنوان / شرح خرابی *</span>
+                        <input
+                          type="text"
+                          value={editTitle}
+                          onChange={(e) => setEditTitle(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span>حالت خرابی</span>
+                        <input
+                          type="text"
+                          value={editFailureMode}
+                          onChange={(e) => setEditFailureMode(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span>گزارش‌دهنده</span>
+                        <input
+                          type="text"
+                          value={editReportedBy}
+                          onChange={(e) => setEditReportedBy(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </label>
+                      <div className="block space-y-1">
+                        <span>زمان شروع توقف</span>
+                        <JalaliDateTimePicker value={editStartedAt} onChange={setEditStartedAt} prefs={prefs} showNowButton />
+                      </div>
+                      <div className="block space-y-1">
+                        <span>زمان پایان توقف</span>
+                        <JalaliDateTimePicker
+                          value={editEndedAt}
+                          onChange={setEditEndedAt}
+                          prefs={prefs}
+                          showNowButton
+                          clearable
+                        />
+                      </div>
+                      <label className="block space-y-1 sm:col-span-2">
+                        <span>علت ریشه‌ای</span>
+                        <input
+                          type="text"
+                          value={editRootCause}
+                          onChange={(e) => setEditRootCause(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </label>
+                      <label className="block space-y-1 sm:col-span-2">
+                        <span>اقدام انجام‌شده</span>
+                        <textarea
+                          rows={2}
+                          value={editActionTaken}
+                          onChange={(e) => setEditActionTaken(e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                        />
+                      </label>
+                    </div>
+                    <SectionActionFooter
+                      submitLabel="ثبت تغییرات ویرایش"
+                      isSaving={savingEdit}
+                      onSubmit={() => void handleSaveEditEm(em)}
+                      onCancel={() => setEditingId(null)}
+                    />
+                  </div>
+                )}
+
+                {/* Inline Progress Panel */}
+                {isProgressThis && (
+                  <div className="mt-2 rounded-lg border border-blue-200 dark:border-blue-900 bg-slate-50/70 dark:bg-slate-950/50 p-3 space-y-2">
+                    <div className="font-semibold text-slate-800 dark:text-slate-100">
+                      ثبت گزارش پیشرفت کار ({em.doc_number || `#${em.id}`})
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <input
+                        type="text"
+                        value={progressNote}
+                        onChange={(e) => setProgressNote(e.target.value)}
+                        placeholder="شرح کارهای انجام‌شده در این مرحله..."
+                        className="sm:col-span-3 px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                      />
+                      <input
+                        type="number"
+                        min={0}
+                        step={0.25}
+                        value={progressHours}
+                        onChange={(e) => setProgressHours(Number(e.target.value) || 0)}
+                        placeholder="ساعت کار"
+                        className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
+                      />
+                    </div>
+                    <SectionActionFooter
+                      submitLabel="ثبت پیشرفت کار"
+                      isSaving={savingProgress}
+                      onSubmit={() => void handleSaveProgressEm(em)}
+                      onCancel={() => setProgressId(null)}
+                    />
+                  </div>
+                )}
+
+                {/* Edit Audit Trail History */}
+                {isHistoryOpen && (
+                  <div className="mt-2 rounded-lg border border-purple-200 dark:border-purple-900 bg-purple-50/30 dark:bg-purple-950/20 p-3 space-y-2">
+                    <div className="font-semibold text-purple-900 dark:text-purple-200">
+                      تاریخچه کامل ویرایش‌های سند {em.doc_number || `#${em.id}`}
+                    </div>
+                    {historyLoadingId === em.id ? (
+                      <div className="text-[11px] text-slate-500">در حال بارگذاری تاریخچه...</div>
+                    ) : (historyItems[em.id] ?? []).length === 0 ? (
+                      <div className="text-[11px] text-slate-500">هنوز ویرایشی روی این سند ثبت نشده است.</div>
+                    ) : (
+                      <div className="space-y-2 max-h-60 overflow-y-auto">
+                        {(historyItems[em.id] ?? []).map((h) => (
+                          <div
+                            key={h.id}
+                            className="rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 space-y-1 text-[11px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                {h.edited_by_name}
+                                {h.editor_role ? ` (${h.editor_role})` : ''}
+                              </span>
+                              <span className="text-slate-500">
+                                روش/بخش: {h.channel_label || h.channel} ·{' '}
+                                <span className="font-mono-tabular">
+                                  {h.edited_at_jalali || formatDateTime(h.edited_at, prefs, true)}
+                                </span>
+                              </span>
+                            </div>
+                            {h.summary && <div className="text-slate-600 dark:text-slate-300">{h.summary}</div>}
+                            {h.changes.length > 0 && (
+                              <div className="space-y-0.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                                {h.changes.map((c, idx) => (
+                                  <div key={idx} className="text-slate-600 dark:text-slate-300">
+                                    <strong>{c.label}:</strong>{' '}
+                                    <span className="line-through text-red-700 dark:text-red-400">
+                                      {c.before || '—'}
+                                    </span>{' '}
+                                    ← <span className="text-emerald-700 dark:text-emerald-400">{c.after || '—'}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {isResolvingThis && (
                   <div className="mt-2 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-2.5">
                     <div className="font-semibold text-emerald-900 dark:text-emerald-200">
-                      فرم پایان توقف و ثبت در گزارش کار
+                      فرم پایان توقف و ثبت در گزارش کار ({em.doc_number || `#${em.id}`})
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div className="block space-y-1">
@@ -671,13 +1148,11 @@ export function EmLogsBody({
                         className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                       />
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => void handleConfirmResolve(em)}
-                      className="px-4 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
-                    >
-                      تایید پایان توقف و صدور گزارش کار
-                    </button>
+                    <SectionActionFooter
+                      submitLabel="تایید پایان توقف و صدور گزارش کار"
+                      onSubmit={() => void handleConfirmResolve(em)}
+                      onCancel={() => setResolvingId(null)}
+                    />
                   </div>
                 )}
               </div>

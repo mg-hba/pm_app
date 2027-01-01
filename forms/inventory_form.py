@@ -28,11 +28,11 @@ def build_inventory_body(params: dict[str, Any]) -> dict[str, Any]:
 def register_inventory_form() -> None:
     FormBuilder.register(
         form_id="spare_parts",
-        title="انبار قطعات یدکی متصل به BOM",
-        subtitle="کنترل موجودی، نقطه سفارش بحرانی و پیوند مستقیم با درخت تجهیزات",
+        title="انبار قطعات یدکی",
+        subtitle="مدیریت موجودی قطعات، نقطه سفارش و ارتباط با تجهیزات",
         provider=build_inventory_body,
-        save_label="ذخیره اطلاعات قطعه (Save)",
-        cancel_label="انصراف (Cancel)",
+        save_label="ثبت تغییرات",
+        cancel_label="لغو تغییرات",
         supports_save=True,
         default_size="wide",
     )

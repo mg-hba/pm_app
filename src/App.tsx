@@ -5,6 +5,7 @@ import { FormWindow } from './components/FormWindow';
 import { LoginGate } from './components/LoginGate';
 import { Taskbar } from './components/Taskbar';
 import { AdminAffairsBody } from './components/forms/AdminAffairsBody';
+import { ArchiveBody } from './components/forms/ArchiveBody';
 import { AssetsTreeBody } from './components/forms/AssetsTreeBody';
 import { BomExtractorBody } from './components/forms/BomExtractorBody';
 import { DeveloperBody } from './components/forms/DeveloperBody';
@@ -24,11 +25,14 @@ import type {
   AdminAffairsSettings,
   ApiKeyItem,
   AppLogEntry,
+  ArchiveCategorySummary,
+  ArchiveRecordItem,
   AssetLevelDefinition,
   AssetNode,
   AssetResponsibility,
   AttachmentItem,
   BomCascadeResponse,
+  ClosureSettings,
   CustomFieldDefinition,
   DashboardData,
   DeveloperOverview,
@@ -38,6 +42,7 @@ import type {
   FormId,
   GuideSection,
   LeaveSwapItem,
+  MyAllRequestsResponse,
   NotificationItem,
   OrgRole,
   OrgUnit,
@@ -66,21 +71,22 @@ import type {
 } from './types/pm';
 
 const NAV_ITEMS: Array<{ id: 'main' | FormId; label: string; labelEn: string; short: string }> = [
-  { id: 'main', label: 'صفحه اصلی و شاخص‌ها', labelEn: 'Dashboard & KPIs', short: 'داشبورد شخصی و PM' },
-  { id: 'personal_events', label: 'رویدادهای پرسنل', labelEn: 'Personal Events', short: 'اضافه‌کار، مرخصی، کارکرد ماهانه' },
-  { id: 'admin_affairs', label: 'امور اداری و پرونده پرسنلی', labelEn: 'Admin Affairs & HR', short: 'تایید مرخصی و اضافه‌کار، پرونده پرسنلی' },
-  { id: 'assets_tree', label: 'دارایی‌ها و ساختار درختی', labelEn: 'Assets Tree', short: 'اسپینر سطح، کارگاه و پیوست' },
-  { id: 'bom_extractor', label: 'استخراج لیست BOM', labelEn: 'BOM Extractor', short: 'فیلتر آبشاری و اکسل رابطه‌ای' },
-  { id: 'work_orders', label: 'دستور کارها و برنامه PM', labelEn: 'Work Orders & PM', short: 'سرویس، درخواست قطعه و خرید' },
-  { id: 'spare_parts', label: 'انبار قطعات یدکی', labelEn: 'Spare Parts', short: 'دسته‌بندی و موجودی BOM' },
+  { id: 'main', label: 'صفحه اصلی و شاخص‌ها', labelEn: 'Dashboard & KPIs', short: 'داشبورد شخصی و شاخص‌های نگهداری' },
+  { id: 'personal_events', label: 'رویدادهای پرسنل', labelEn: 'Personal Events', short: 'اضافه‌کار، مرخصی و پیگیری همه درخواست‌ها' },
+  { id: 'admin_affairs', label: 'امور اداری و شیفت‌ها', labelEn: 'Admin Affairs & Shifts', short: 'تایید مرخصی و اضافه‌کار، شیفت و پرونده پرسنلی' },
+  { id: 'assets_tree', label: 'دارایی‌ها و ساختار درختی', labelEn: 'Assets Tree', short: 'مدیریت سطوح، کارگاه و پیوست تجهیزات' },
+  { id: 'bom_extractor', label: 'استخراج لیست قطعات', labelEn: 'BOM Extractor', short: 'فیلتر مرحله‌ای تجهیزات و خروجی اکسل' },
+  { id: 'work_orders', label: 'دستور کارها و برنامه PM', labelEn: 'Work Orders & PM', short: 'سرویس دوره‌ای، درخواست قطعه و تایید بستن' },
+  { id: 'spare_parts', label: 'انبار قطعات یدکی', labelEn: 'Spare Parts', short: 'کنترل موجودی و قطعات تجهیزات' },
   { id: 'storekeeper', label: 'فرم انباردار و کنترل اسناد', labelEn: 'Storekeeper & Docs', short: 'حواله خروج، رسید خرید و انبارگردانی' },
-  { id: 'em_logs', label: 'خرابی‌های اضطراری (EM)', labelEn: 'Breakdowns (EM)', short: 'تگ چندتخصصی و ضدتکرار' },
+  { id: 'em_logs', label: 'خرابی‌های اضطراری (EM)', labelEn: 'Breakdowns (EM)', short: 'ثبت توقف، ارجاع و تایید بستن' },
   { id: 'work_reports', label: 'گزارش کار و اعلان‌ها', labelEn: 'Work Reports', short: 'کارنامه، پایان توقف و ارجاعات' },
-  { id: 'personnel_org', label: 'سازمان، پرسنل و شیفت‌ها', labelEn: 'Org, Shifts & RBAC', short: 'شیفت از صفر و دسترسی‌های گروهی' },
-  { id: 'integrations', label: 'یکپارچه‌سازی، فیلد سفارشی و وب‌هوک', labelEn: 'Integrations & Webhooks', short: 'فیلد پویا، HMAC و کلید API' },
-  { id: 'guide', label: 'راهنما', labelEn: 'User Guide', short: 'آموزش بخش به بخش' },
-  { id: 'versions_changelog', label: 'تغییرات و نسخه‌ها', labelEn: 'Versions', short: 'نسخه 0.0.0.5 و مستندات' },
-  { id: 'developer', label: 'فرم ویژه توسعه‌دهنده', labelEn: 'Developer Console', short: 'لاگ کد، PostgreSQL و ۵ فرمت' },
+  { id: 'personnel_org', label: 'سازمان، پرسنل و دسترسی‌ها', labelEn: 'Org & Personnel', short: 'انتساب سمت و شیفت، واحدها و مجوزها' },
+  { id: 'archive', label: 'بایگانی و سوابق اسناد', labelEn: 'Archive', short: 'اسناد بسته‌شده و تاریخچه تغییرات' },
+  { id: 'integrations', label: 'تنظیمات فیلدها و ارتباطات', labelEn: 'Integrations', short: 'فیلدهای سفارشی و ارتباط بیرونی' },
+  { id: 'guide', label: 'راهنما', labelEn: 'User Guide', short: 'آموزش بخش به بخش سامانه' },
+  { id: 'versions_changelog', label: 'تغییرات و نسخه‌ها', labelEn: 'Versions', short: 'نسخه 0.0.0.5.1 و تاریخچه تغییرات' },
+  { id: 'developer', label: 'فرم ویژه توسعه‌دهنده', labelEn: 'Developer Console', short: 'گزارش خطاها، پشتیبان و تبادل اطلاعات' },
 ];
 
 interface LoadedWindowState {
@@ -474,7 +480,7 @@ export default function App() {
   }
 
   const visibleWindows = windows.filter((w) => !w.minimized);
-  const currentVersion = dashboard?.latest_version?.version ?? '0.0.0.5';
+  const currentVersion = dashboard?.latest_version?.version ?? '0.0.0.5.1';
   const unreadNotifCount = dashboard?.kpis?.unread_notifications ?? 0;
   const effectiveCanApprove =
     canApproveUsers || canUserDo(currentUser, 'personnel_org', 'approve');
@@ -567,6 +573,7 @@ export default function App() {
             emLogs={(body.em_logs as EmLog[]) ?? []}
             initialPartRequisitions={(body.part_requisitions as PartRequisitionItem[]) ?? []}
             initialPurchaseRequests={(body.purchase_requests as PurchaseRequestItem[]) ?? []}
+            initialClosureSettings={(body.closure_settings as ClosureSettings) ?? undefined}
             currentUser={currentUser}
             prefillAssetId={body.prefill_asset_id as number | string | null}
             prefillWorkOrderId={body.prefill_work_order_id as number | string | null}
@@ -642,6 +649,7 @@ export default function App() {
             spareParts={(body.spare_parts as SparePart[]) ?? []}
             initialAttachments={(body.attachments as AttachmentItem[]) ?? []}
             customFields={(body.custom_fields as CustomFieldDefinition[]) ?? []}
+            initialClosureSettings={(body.closure_settings as ClosureSettings) ?? undefined}
             currentUser={currentUser}
             disciplines={(body.disciplines as string[]) ?? undefined}
             hidePartsDetail={Boolean(body.hide_parts_detail)}
@@ -691,6 +699,7 @@ export default function App() {
             initialLeaveSwaps={(body.leave_swaps as LeaveSwapItem[]) ?? []}
             initialCandidates={(body.replacement_candidates as never[]) ?? []}
             initialSummary={(body.monthly_summary as never) ?? null}
+            initialMyRequests={(body.my_requests as MyAllRequestsResponse) ?? null}
             overtimeTypes={(body.overtime_types as Array<{ key: string; label: string }>) ?? undefined}
             prefs={prefs}
             onRegisterSave={registerSave}
@@ -708,6 +717,11 @@ export default function App() {
             initialLeaveSwaps={(body.leave_swaps as LeaveSwapItem[]) ?? []}
             initialOvertimeItems={(body.overtime_items as OvertimeRecord[]) ?? []}
             initialAttachments={(body.attachments as AttachmentItem[]) ?? []}
+            initialShifts={(body.shifts as ShiftItem[]) ?? []}
+            initialShiftTypes={(body.shift_types as ShiftTypeItem[]) ?? []}
+            initialShiftCodes={(body.shift_codes as ShiftCodeItem[]) ?? []}
+            initialRoster={(body.initial_roster as ShiftRosterResponse) ?? null}
+            orgUnits={(body.org_units as OrgUnit[]) ?? []}
             initialSettings={
               (body.admin_affairs_settings as AdminAffairsSettings) ?? {
                 default_daily_work_hours: 8,
@@ -759,6 +773,20 @@ export default function App() {
             onNotifyError={notifyError}
             onDataMutated={onDataMutated}
             onRefreshAppAuth={() => void refreshAuthStatus()}
+          />
+        );
+      case 'archive':
+        return (
+          <ArchiveBody
+            initialItems={(body.items as ArchiveRecordItem[]) ?? []}
+            initialCategories={(body.categories as ArchiveCategorySummary[]) ?? []}
+            initialCategory={(win.params?.category as string) ?? (body.initial_category as string) ?? 'all'}
+            currentUser={currentUser}
+            prefs={prefs}
+            onNotifyError={notifyError}
+            onRegisterSave={registerSave}
+            onRegisterCancel={registerCancel}
+            onCloseSelf={() => closeWindow(win.instanceId)}
           />
         );
       case 'integrations':
@@ -897,7 +925,16 @@ export default function App() {
               onClick={() => openFormWindow('personnel_org')}
               className="whitespace-nowrap shrink-0 hover:text-slate-950 dark:hover:text-white cursor-pointer"
             >
-              {prefs.language === 'en' ? 'Personnel & Shifts' : 'پرسنل و شیفت'}
+              {prefs.language === 'en' ? 'Personnel' : 'سازمان و پرسنل'}
+            </button>
+          )}
+          {canAccessModule('archive') && (
+            <button
+              type="button"
+              onClick={() => openFormWindow('archive')}
+              className="whitespace-nowrap shrink-0 hover:text-slate-950 dark:hover:text-white cursor-pointer"
+            >
+              {prefs.language === 'en' ? 'Archive' : 'بایگانی'}
             </button>
           )}
           {canAccessModule('integrations') && (

@@ -33,11 +33,11 @@ def build_developer_body(params: dict[str, Any]) -> dict[str, Any]:
 def register_developer_form() -> None:
     FormBuilder.register(
         form_id="developer",
-        title="فرم ویژه توسعه‌دهنده (لاگ جامع و مدیریت دیتابیس)",
-        subtitle="نمایش خطاها و ردپای کد (فایل، خط، Traceback)، پشتیبان‌گیری و خروجی/ایمپورت ۵ فرمته PostgreSQL/SQLite",
+        title="مدیریت سیستم و پشتیبان‌گیری",
+        subtitle="بررسی وضعیت پایگاه داده، مشاهده خطاهای ثبت‌شده و پشتیبان‌گیری کامل اطلاعات",
         provider=build_developer_body,
-        save_label="تایید عملیات (Save)",
-        cancel_label="بستن (Cancel)",
+        save_label="ثبت تغییرات",
+        cancel_label="بستن",
         supports_save=False,
         default_size="wide",
     )

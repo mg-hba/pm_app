@@ -36,10 +36,10 @@ def register_work_reports_form() -> None:
     FormBuilder.register(
         form_id="work_reports",
         title="گزارش کار، پایان توقف و اعلان‌ها",
-        subtitle="مشاهده گزارش کار خود و زیرمجموعه‌ها، ثبت فرم پایان توقف تعمیرات و پیگیری اعلان‌های خرابی",
+        subtitle="مشاهده گزارش کارهای بسته‌شده، ثبت پایان توقف و بررسی اعلان‌ها",
         provider=build_work_reports_body,
-        save_label="ثبت گزارش کار (Save)",
-        cancel_label="بستن (Cancel)",
+        save_label="ثبت تغییرات",
+        cancel_label="لغو تغییرات",
         supports_save=True,
         default_size="wide",
     )

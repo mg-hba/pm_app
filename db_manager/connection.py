@@ -260,6 +260,7 @@ def _preflight_sqlite_migrations(conn: Any) -> None:
         conn,
         "work_orders",
         [
+            ("doc_number", "TEXT DEFAULT ''"),
             ("pm_schedule_id", "INTEGER"),
             ("em_log_id", "INTEGER"),
             ("wo_type", "TEXT NOT NULL DEFAULT 'PM'"),
@@ -269,11 +270,20 @@ def _preflight_sqlite_migrations(conn: Any) -> None:
             ("status", "TEXT NOT NULL DEFAULT 'open'"),
             ("assigned_to", "TEXT DEFAULT ''"),
             ("assigned_personnel_ids", "TEXT NOT NULL DEFAULT '[]'"),
+            ("created_by", "INTEGER"),
+            ("created_by_name", "TEXT DEFAULT ''"),
+            ("resolved_by", "INTEGER"),
+            ("resolved_by_name", "TEXT DEFAULT ''"),
             ("completed_at", "TEXT"),
             ("actual_work_hours", "REAL NOT NULL DEFAULT 0"),
             ("consumed_parts", "TEXT NOT NULL DEFAULT '[]'"),
             ("selected_actions", "TEXT NOT NULL DEFAULT '[]'"),
             ("custom_fields", "TEXT NOT NULL DEFAULT '{}'"),
+            ("is_archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("closure_status", "TEXT NOT NULL DEFAULT 'active'"),
+            ("closure_stage_index", "INTEGER NOT NULL DEFAULT 0"),
+            ("closure_steps_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("progress_notes_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("updated_at", "TEXT NOT NULL DEFAULT ''"),
         ],
     )
@@ -281,6 +291,7 @@ def _preflight_sqlite_migrations(conn: Any) -> None:
         conn,
         "em_logs",
         [
+            ("doc_number", "TEXT DEFAULT ''"),
             ("work_order_id", "INTEGER"),
             ("tx_key", "TEXT"),
             ("disciplines_json", "TEXT NOT NULL DEFAULT '[\"عمومی\"]'"),
@@ -292,9 +303,16 @@ def _preflight_sqlite_migrations(conn: Any) -> None:
             ("downtime_minutes", "INTEGER NOT NULL DEFAULT 0"),
             ("work_hours", "REAL NOT NULL DEFAULT 0"),
             ("reported_by", "TEXT DEFAULT ''"),
+            ("created_by", "INTEGER"),
+            ("created_by_name", "TEXT DEFAULT ''"),
             ("resolved_by_id", "INTEGER"),
             ("resolved_by_name", "TEXT DEFAULT ''"),
             ("custom_fields", "TEXT NOT NULL DEFAULT '{}'"),
+            ("is_archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("closure_status", "TEXT NOT NULL DEFAULT 'active'"),
+            ("closure_stage_index", "INTEGER NOT NULL DEFAULT 0"),
+            ("closure_steps_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("progress_notes_json", "TEXT NOT NULL DEFAULT '[]'"),
         ],
     )
     _ensure_sqlite_columns(
@@ -516,6 +534,16 @@ def _preflight_sqlite_migrations(conn: Any) -> None:
             ("last_used_at", "TEXT DEFAULT ''"),
         ],
     )
+    _ensure_sqlite_columns(
+        conn,
+        "document_edit_history",
+        [
+            ("edited_by", "INTEGER REFERENCES personnel(id) ON DELETE SET NULL"),
+            ("edited_by_name", "TEXT DEFAULT ''"),
+            ("editor_role", "TEXT DEFAULT ''"),
+            ("edited_at", "TEXT NOT NULL DEFAULT ''"),
+        ],
+    )
     conn.commit()
 
 
@@ -541,11 +569,28 @@ def _pg_index_exists(conn: Any, index_name: str) -> bool:
     return bool(row)
 
 
+def _backfill_v00051_docs(conn: Any) -> None:
+    """Safely assign doc_numbers to existing EM/WO records and sync archived flags without altering user data."""
+    if table_exists(conn, "work_orders") and _column_exists(conn, "work_orders", "doc_number") and _column_exists(conn, "work_orders", "is_archived"):
+        conn.execute(
+            "UPDATE work_orders SET doc_number = wo_number WHERE COALESCE(doc_number, '') = '' AND COALESCE(wo_number, '') != ''"
+        )
+        conn.execute(
+            "UPDATE work_orders SET is_archived = 1, closure_status = 'closed_archived' WHERE status = 'completed' AND COALESCE(is_archived, 0) = 0"
+        )
+    if table_exists(conn, "em_logs") and _column_exists(conn, "em_logs", "doc_number") and _column_exists(conn, "em_logs", "is_archived"):
+        rows = conn.execute("SELECT id, doc_number, ended_at, COALESCE(is_archived, 0) AS is_archived FROM em_logs").fetchall()
+        for r in rows:
+            eid = int(r["id"])
+            if not str(r["doc_number"] or "").strip():
+                conn.execute("UPDATE em_logs SET doc_number = ? WHERE id = ?", (f"EM-1405-{eid:04d}", eid))
+            if r["ended_at"] and int(r["is_archived"] or 0) == 0:
+                conn.execute("UPDATE em_logs SET is_archived = 1, closure_status = 'closed_archived' WHERE id = ?", (eid,))
+
+
 def _apply_migrations(conn: Any) -> None:
     """Idempotent column & index upgrades for both SQLite and PostgreSQL."""
     if get_backend_type(conn) == "postgres":
-        # DDL, indexes, and unique constraints are owned by Drizzle schema.ts;
-        # inspect metadata first so no unnecessary DDL runs, and isolate any fallback DDL with SAVEPOINT.
         pg_col_guards: list[tuple[str, str, str]] = [
             ("app_logs", "username", "ALTER TABLE app_logs ADD COLUMN IF NOT EXISTS username TEXT DEFAULT ''"),
             ("app_logs", "action_name", "ALTER TABLE app_logs ADD COLUMN IF NOT EXISTS action_name TEXT DEFAULT ''"),
@@ -561,6 +606,24 @@ def _apply_migrations(conn: Any) -> None:
             ("notifications", "part_requisition_id", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS part_requisition_id INTEGER"),
             ("notifications", "purchase_request_id", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS purchase_request_id INTEGER"),
             ("notifications", "link_form", "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link_form TEXT NOT NULL DEFAULT ''"),
+            ("work_orders", "doc_number", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS doc_number TEXT DEFAULT ''"),
+            ("work_orders", "created_by", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS created_by INTEGER"),
+            ("work_orders", "created_by_name", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS created_by_name TEXT DEFAULT ''"),
+            ("work_orders", "resolved_by", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS resolved_by INTEGER"),
+            ("work_orders", "resolved_by_name", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS resolved_by_name TEXT DEFAULT ''"),
+            ("work_orders", "is_archived", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS is_archived INTEGER NOT NULL DEFAULT 0"),
+            ("work_orders", "closure_status", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS closure_status TEXT NOT NULL DEFAULT 'active'"),
+            ("work_orders", "closure_stage_index", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS closure_stage_index INTEGER NOT NULL DEFAULT 0"),
+            ("work_orders", "closure_steps_json", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS closure_steps_json TEXT NOT NULL DEFAULT '[]'"),
+            ("work_orders", "progress_notes_json", "ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS progress_notes_json TEXT NOT NULL DEFAULT '[]'"),
+            ("em_logs", "doc_number", "ALTER TABLE em_logs ADD COLUMN IF NOT EXISTS doc_number TEXT DEFAULT ''"),
+            ("em_logs", "created_by", "ALTER TABLE em_logs ADD COLUMN IF NOT EXISTS created_by INTEGER"),
+            ("em_logs", "created_by_name", "ALTER TABLE em_logs ADD COLUMN IF NOT EXISTS created_by_name TEXT DEFAULT ''"),
+            ("em_logs", "is_archived", "ALTER TABLE em_logs ADD COLUMN IF NOT EXISTS is_archived INTEGER NOT NULL DEFAULT 0"),
+            ("em_logs", "closure_status", "ALTER TABLE em_logs ADD COLUMN IF NOT EXISTS closure_status TEXT NOT NULL DEFAULT 'active'"),
+            ("em_logs", "closure_stage_index", "ALTER TABLE em_logs ADD COLUMN IF NOT EXISTS closure_stage_index INTEGER NOT NULL DEFAULT 0"),
+            ("em_logs", "closure_steps_json", "ALTER TABLE em_logs ADD COLUMN IF NOT EXISTS closure_steps_json TEXT NOT NULL DEFAULT '[]'"),
+            ("em_logs", "progress_notes_json", "ALTER TABLE em_logs ADD COLUMN IF NOT EXISTS progress_notes_json TEXT NOT NULL DEFAULT '[]'"),
         ]
         cols_cache: dict[str, set[str]] = {}
         for idx, (tbl, col, stmt) in enumerate(pg_col_guards):
@@ -568,6 +631,72 @@ def _apply_migrations(conn: Any) -> None:
                 cols_cache[tbl] = set(get_table_columns(conn, tbl)) if table_exists(conn, tbl) else set()
             if cols_cache[tbl] and col not in cols_cache[tbl]:
                 _exec_pg_guard(conn, stmt, f"pm_pg_col_{idx}")
+
+        if not table_exists(conn, "document_edit_history"):
+            _exec_pg_guard(
+                conn,
+                """
+                CREATE TABLE IF NOT EXISTS document_edit_history (
+                    id SERIAL PRIMARY KEY,
+                    entity_type TEXT NOT NULL,
+                    entity_id INTEGER NOT NULL,
+                    doc_number TEXT DEFAULT '',
+                    edited_by INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+                    edited_by_name TEXT DEFAULT '',
+                    editor_role TEXT DEFAULT '',
+                    channel TEXT NOT NULL DEFAULT 'form_edit',
+                    summary TEXT DEFAULT '',
+                    changes_json TEXT NOT NULL DEFAULT '[]',
+                    edited_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP::text
+                )
+                """,
+                "pm_pg_tbl_edit_hist",
+            )
+            _exec_pg_guard(
+                conn,
+                "CREATE INDEX IF NOT EXISTS idx_edit_hist_entity ON document_edit_history(entity_type, entity_id)",
+                "pm_pg_idx_edit_hist",
+            )
+
+        if not table_exists(conn, "archive_records"):
+            _exec_pg_guard(
+                conn,
+                """
+                CREATE TABLE IF NOT EXISTS archive_records (
+                    id SERIAL PRIMARY KEY,
+                    category TEXT NOT NULL,
+                    action_type TEXT NOT NULL DEFAULT 'create',
+                    entity_type TEXT NOT NULL,
+                    entity_id INTEGER,
+                    doc_number TEXT DEFAULT '',
+                    title TEXT NOT NULL,
+                    summary TEXT DEFAULT '',
+                    actor_id INTEGER REFERENCES personnel(id) ON DELETE SET NULL,
+                    actor_name TEXT DEFAULT '',
+                    actor_role TEXT DEFAULT '',
+                    channel TEXT NOT NULL DEFAULT 'form',
+                    org_unit_id INTEGER REFERENCES org_units(id) ON DELETE SET NULL,
+                    asset_node_id INTEGER REFERENCES assets_tree(id) ON DELETE SET NULL,
+                    discipline TEXT DEFAULT '',
+                    details_json TEXT NOT NULL DEFAULT '{}',
+                    event_date TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP::text,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP::text
+                )
+                """,
+                "pm_pg_tbl_arch",
+            )
+            for idx_name, idx_cols in (
+                ("idx_arch_cat", "category"),
+                ("idx_arch_entity", "entity_type, entity_id"),
+                ("idx_arch_unit", "org_unit_id"),
+                ("idx_arch_asset", "asset_node_id"),
+                ("idx_arch_date", "event_date"),
+            ):
+                _exec_pg_guard(
+                    conn,
+                    f"CREATE INDEX IF NOT EXISTS {idx_name} ON archive_records({idx_cols})",
+                    f"pm_pg_{idx_name}",
+                )
 
         if table_exists(conn, "app_logs") and "error_signature" in (
             cols_cache.get("app_logs") or set(get_table_columns(conn, "app_logs"))
@@ -578,9 +707,10 @@ def _apply_migrations(conn: Any) -> None:
                     "CREATE INDEX IF NOT EXISTS idx_logs_sig ON app_logs(error_signature)",
                     "pm_pg_idx_logs_sig",
                 )
+        _backfill_v00051_docs(conn)
         return
 
-    # SQLite incremental ALTER migrations for older v0.0.0.1 - v0.0.0.4 DB files
+    # SQLite incremental ALTER migrations for older DB files
     if not _column_exists(conn, "assets_tree", "equipment_type"):
         conn.execute("ALTER TABLE assets_tree ADD COLUMN equipment_type TEXT NOT NULL DEFAULT 'تجهیز عمومی'")
     if not _column_exists(conn, "assets_tree", "custom_fields"):
@@ -590,6 +720,8 @@ def _apply_migrations(conn: Any) -> None:
     if not _column_exists(conn, "spare_parts", "custom_fields"):
         conn.execute("ALTER TABLE spare_parts ADD COLUMN custom_fields TEXT NOT NULL DEFAULT '{}'")
 
+    if not _column_exists(conn, "work_orders", "doc_number"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN doc_number TEXT DEFAULT ''")
     if not _column_exists(conn, "work_orders", "selected_actions"):
         conn.execute("ALTER TABLE work_orders ADD COLUMN selected_actions TEXT NOT NULL DEFAULT '[]'")
     if not _column_exists(conn, "work_orders", "em_log_id"):
@@ -598,18 +730,43 @@ def _apply_migrations(conn: Any) -> None:
         conn.execute("ALTER TABLE work_orders ADD COLUMN discipline TEXT NOT NULL DEFAULT 'عمومی'")
     if not _column_exists(conn, "work_orders", "assigned_personnel_ids"):
         conn.execute("ALTER TABLE work_orders ADD COLUMN assigned_personnel_ids TEXT NOT NULL DEFAULT '[]'")
+    if not _column_exists(conn, "work_orders", "created_by"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN created_by INTEGER")
+    if not _column_exists(conn, "work_orders", "created_by_name"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN created_by_name TEXT DEFAULT ''")
+    if not _column_exists(conn, "work_orders", "resolved_by"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN resolved_by INTEGER")
+    if not _column_exists(conn, "work_orders", "resolved_by_name"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN resolved_by_name TEXT DEFAULT ''")
     if not _column_exists(conn, "work_orders", "actual_work_hours"):
         conn.execute("ALTER TABLE work_orders ADD COLUMN actual_work_hours REAL NOT NULL DEFAULT 0")
     if not _column_exists(conn, "work_orders", "custom_fields"):
         conn.execute("ALTER TABLE work_orders ADD COLUMN custom_fields TEXT NOT NULL DEFAULT '{}'")
+    if not _column_exists(conn, "work_orders", "is_archived"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0")
+    if not _column_exists(conn, "work_orders", "closure_status"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN closure_status TEXT NOT NULL DEFAULT 'active'")
+    if not _column_exists(conn, "work_orders", "closure_stage_index"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN closure_stage_index INTEGER NOT NULL DEFAULT 0")
+    if not _column_exists(conn, "work_orders", "closure_steps_json"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN closure_steps_json TEXT NOT NULL DEFAULT '[]'")
+    if not _column_exists(conn, "work_orders", "progress_notes_json"):
+        conn.execute("ALTER TABLE work_orders ADD COLUMN progress_notes_json TEXT NOT NULL DEFAULT '[]'")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_wo_em ON work_orders(em_log_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_wo_archived ON work_orders(is_archived)")
 
+    if not _column_exists(conn, "em_logs", "doc_number"):
+        conn.execute("ALTER TABLE em_logs ADD COLUMN doc_number TEXT DEFAULT ''")
     if not _column_exists(conn, "em_logs", "tx_key"):
         conn.execute("ALTER TABLE em_logs ADD COLUMN tx_key TEXT")
     if not _column_exists(conn, "em_logs", "disciplines_json"):
         conn.execute("ALTER TABLE em_logs ADD COLUMN disciplines_json TEXT NOT NULL DEFAULT '[\"عمومی\"]'")
     if not _column_exists(conn, "em_logs", "tagged_personnel_ids"):
         conn.execute("ALTER TABLE em_logs ADD COLUMN tagged_personnel_ids TEXT NOT NULL DEFAULT '[]'")
+    if not _column_exists(conn, "em_logs", "created_by"):
+        conn.execute("ALTER TABLE em_logs ADD COLUMN created_by INTEGER")
+    if not _column_exists(conn, "em_logs", "created_by_name"):
+        conn.execute("ALTER TABLE em_logs ADD COLUMN created_by_name TEXT DEFAULT ''")
     if not _column_exists(conn, "em_logs", "resolved_by_id"):
         conn.execute("ALTER TABLE em_logs ADD COLUMN resolved_by_id INTEGER")
     if not _column_exists(conn, "em_logs", "resolved_by_name"):
@@ -618,6 +775,18 @@ def _apply_migrations(conn: Any) -> None:
         conn.execute("ALTER TABLE em_logs ADD COLUMN work_hours REAL NOT NULL DEFAULT 0")
     if not _column_exists(conn, "em_logs", "custom_fields"):
         conn.execute("ALTER TABLE em_logs ADD COLUMN custom_fields TEXT NOT NULL DEFAULT '{}'")
+    if not _column_exists(conn, "em_logs", "is_archived"):
+        conn.execute("ALTER TABLE em_logs ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0")
+    if not _column_exists(conn, "em_logs", "closure_status"):
+        conn.execute("ALTER TABLE em_logs ADD COLUMN closure_status TEXT NOT NULL DEFAULT 'active'")
+    if not _column_exists(conn, "em_logs", "closure_stage_index"):
+        conn.execute("ALTER TABLE em_logs ADD COLUMN closure_stage_index INTEGER NOT NULL DEFAULT 0")
+    if not _column_exists(conn, "em_logs", "closure_steps_json"):
+        conn.execute("ALTER TABLE em_logs ADD COLUMN closure_steps_json TEXT NOT NULL DEFAULT '[]'")
+    if not _column_exists(conn, "em_logs", "progress_notes_json"):
+        conn.execute("ALTER TABLE em_logs ADD COLUMN progress_notes_json TEXT NOT NULL DEFAULT '[]'")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_em_archived ON em_logs(is_archived)")
+    _backfill_v00051_docs(conn)
 
     try:
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_em_tx_key ON em_logs(tx_key)")
@@ -864,17 +1033,15 @@ def _sync_version_records(conn: Any) -> None:
         conn,
         "0.0.0.1",
         "2026-12-24",
-        "نسخه پایه عملیاتی و معماری ماژولار سامانه جامع PM",
-        "اولین نسخه کامل سامانه نگهداری و تعمیرات پیشگیرانه با درخت دارایی‌ها، استخراج BOM، دستور کارهای PM، انبار قطعات و پایش توقفات EM.",
+        "نسخه پایه عملیاتی سامانه نگهداری و تعمیرات",
+        "راه‌اندازی بخش‌های اصلی مدیریت تجهیزات، فهرست قطعات، دستور کارها، انبار قطعات یدکی و ثبت توقفات اضطراری.",
         [
-            "پیاده‌سازی معماری ماژولار پایتون شامل form_builder.py، server، db_manager، database و docs",
-            "ساخت موتور استاندارد قالب فرم‌ها با هدر (× و _)، بدنه پویا و فوتر استاندارد (Save / Cancel)",
-            "مدیریت پنجره‌های چندگانه همزمان در فضای کاری همراه با نوار کمینه‌سازی پایین صفحه",
-            "ایجاد فرم ساختار درختی دارایی‌ها و تجهیزات با قابلیت افزودن زیرشاخه نامحدود",
-            "ایجاد فرم استخراج لیست BOM با اسپینرهای فیلتر آبشاری در بالا و باکس انتخاب زیرمجموعه در پایین",
-            "اتصال یکپارچه فرم‌های دستور کار و برنامه PM، انبار قطعات یدکی، و ثبت خرابی‌های اضطراری (EM)",
-            "داشبورد مدیریتی با محاسبه زنده شاخص‌های MTBF، MTTR، آماده‌به‌کار بودن تجهیزات و کسری انبار",
-            "پشتیبانی از تم دوگانه روشن و تیره با کلید تغییر لحظه‌ای",
+            "طراحی فضای کاری پنجره‌ای با امکان کوچک کردن پنجره‌ها در نوار پایین و باز کردن چند فرم همزمان",
+            "ثبت ساختار درختی کارخانه، بخش‌ها، ماشین‌آلات و تجهیزات همراه با افزودن نامحدود زیرمجموعه",
+            "بخش استخراج فهرست قطعات و زیرمجموعه‌ها با انتخاب مرحله‌ای از بالا به پایین",
+            "مدیریت دستور کارهای پیشگیرانه، انبار قطعات یدکی و ثبت توقفات اضطراری خطوط",
+            "صفحه اصلی با نمایش زنده شاخص‌های توقف، زمان رفع عیب و کسری موجودی انبار",
+            "امکان جابه‌جایی سریع میان نمای روشن و تیره",
         ],
         "0.0.0.1.md",
     )
@@ -882,14 +1049,14 @@ def _sync_version_records(conn: Any) -> None:
         conn,
         "0.0.0.2",
         "2026-12-25",
-        "سازماندهی پرسنل، شیفت‌ها، دسترسی‌ها، اقدامات پیش‌فرض تجهیزات و راهنمای جامع",
-        "اضافه شدن مدیریت سلسله‌مراتب پرسنل و سمت‌ها، سیستم ورود و دسترسی کاربران، دسته‌بندی تخصصی تجهیزات، اقدامات پیش‌فرض دستور کار و بخش راهنما.",
+        "مدیریت پرسنل، سمت‌های شغلی، شیفت‌ها و راهنمای کاربردی",
+        "افزوده شدن فرم ورود کاربران، تعریف سمت‌های شغلی و انتساب پرسنل به دستگاه‌ها و اقدامات پیش‌فرض.",
         [
-            "افزودن فرم جدید سازمان، پرسنل، سلسله‌مراتب سمت‌ها، شیفت‌ها و کنترل دسترسی‌ها",
-            "تعریف پویای سمت‌های سازمانی و اتصال چندنفره پرسنل به دستگاه‌ها و تجهیزات",
-            "ایجاد فرم ورود (Login) اختصاصی و اعمال سطح دسترسی دقیق روی بخش‌ها",
-            "دسته‌بندی تخصصی تجهیزات در درخت دارایی‌ها و بانک اقدامات پیش‌فرض دستور کار",
-            "افزودن بخش «راهنما» در منوی اصلی با توضیح کامل هر بخش از سامانه",
+            "افزودن بخش سازمان، پرسنل، سمت‌ها و برنامه‌های شیفت",
+            "امکان تعیین چند نفر به‌عنوان مسئول برای هر دستگاه یا تجهیز",
+            "صفحه ورود اختصاصی و کنترل نمایش بخش‌ها بر اساس نقش هر کاربر",
+            "دسته‌بندی تخصصی تجهیزات و تعریف فهرست اقدامات استاندارد تعمیراتی",
+            "افزودن بخش راهنمای کامل در منوی اصلی",
         ],
         "0.0.0.2.md",
     )
@@ -897,14 +1064,14 @@ def _sync_version_records(conn: Any) -> None:
         conn,
         "0.0.0.3",
         "2026-12-25",
-        "نشست ماندگار، ثبت‌نام و تایید رده ۱ و ۲، درخت سازمان، توارث مسئولیت و پشتیبان دیتابیس",
-        "تکمیل زنجیره احراز هویت و تایید مدیر، ساختار درختی نامحدود دارایی و سازمان با توارث کامل مسئولیت‌ها، مرورگر درختی یکپارچه و پشتیبان‌گیری دیتابیس.",
+        "ثبت‌نام آنلاین، تایید مدیر، توارث مسئولیت و پشتیبان‌گیری",
+        "تکمیل ثبت‌نام پرسنل جدید با تایید مدیران، ساختار درختی نامحدود سازمان و انتقال خودکار مسئولیت‌ها به زیرشاخه‌ها.",
         [
-            "نشست‌های ماندگار ورود با کوکی امن HttpOnly (۷ روز پیش‌فرض و ۳۰ روز با گزینه مرا به خاطر بسپار)",
-            "قابلیت ثبت‌نام کاربر جدید و فرآیند تایید یا رد توسط مدیر / رده ۱ و ۲",
-            "حذف محدودیت تعداد بخش‌ها و عمق درخت دارایی‌ها همراه با ساختار درختی سازمانی",
-            "توارث خودکار مسئولیت‌ها در درخت دارایی‌ها و کامپوننت TreeBrowser",
-            "تعریف دسته‌بندی دلخواه قطعات در انبار و پشتیبان‌گیری دیتابیس",
+            "امکان ماندگار ماندن ورود کاربر در مرورگر تا ۳۰ روز با انتخاب گزینه مرا به خاطر بسپار",
+            "ثبت‌نام کاربران جدید و تایید یا رد عضویت توسط مدیران مجاز",
+            "حذف محدودیت تعداد بخش‌ها در درخت تجهیزات و ساختار سازمانی",
+            "توارث خودکار مسئولیت دستگاه به زیرمجموعه‌های آن",
+            "تعریف دسته‌بندی دلخواه برای قطعات انبار و تهیه فایل پشتیبان",
         ],
         "0.0.0.3.md",
     )
@@ -912,14 +1079,13 @@ def _sync_version_records(conn: Any) -> None:
         conn,
         "0.0.0.4",
         "2026-12-26",
-        "موتور چرخه شیفت‌ها، محدودسازی سطح دسترسی، کارپوشه گزارش کار، اعلان بالادستی EM و کنسول توسعه‌دهنده",
-        "استقرار تقویم چرخشی کدهای شیفت، ایزوله‌سازی کامل دسترسی بر اساس واحد و تخصص و نقش اپراتور، چرخه کامل خرابی تا گزارش کار با اعلان بالادستی، انتقال دیتابیس به مسیر بیرونی و کنسول انحصاری توسعه‌دهنده.",
+        "شیفت‌های چرخشی، اعلان بالادستی خرابی‌ها و کارپوشه گزارش کار",
+        "اضافه شدن نوبت‌کاری چرخشی، کارپوشه گزارش کارها و ارسال خودکار اعلان خرابی به نفرات حاضر در شیفت و مدیران.",
         [
-            "انتقال پوشه پایگاه‌داده به مسیر بیرونی ../database جهت حفظ کامل داده‌ها هنگام به‌روزرسانی",
-            "حساب انحصاری «توسعه‌دهنده» و انتقال ابزارهای اکسپورت/ایمپورت ۵ فرمت به کنسول توسعه‌دهنده",
-            "تعریف یکپارچه انواع شیفت، کدهای عددی (۳۱-۳۳، ۴۱-۴۴) و جدول توالی چرخه",
-            "فرم «گزارش کار» و چرخه کامل توقف اضطراری (EM چندتخصصی + اعلان به تکنسین و مدیران بالادستی)",
-            "مسدودسازی لینک‌های دانلود کد برنامه از داخل سامانه",
+            "جدا شدن مسیر نگهداری اطلاعات کارخانه برای حفظ کامل سوابق هنگام به‌روزرسانی سامانه",
+            "امکان خروجی و انتقال داده‌های سامانه برای مدیران مجاز",
+            "تعریف برنامه‌های شیفت چرخشی و کدهای شیفت با محاسبه خودکار افراد حاضر",
+            "افزودن فرم گزارش کار و ارسال اعلان چندتخصصی هنگام وقوع خرابی اضطراری",
         ],
         "0.0.0.4.md",
     )
@@ -927,17 +1093,15 @@ def _sync_version_records(conn: Any) -> None:
         conn,
         "0.0.0.4.1",
         "2026-12-27",
-        "مهاجرت به PostgreSQL، اسپینر سطوح قابل تعریف دارایی، اکسپورت/ایمپورت رابطه‌ای با پیش‌اعتبارسنجی، RBAC نامرئی، مرخصی/جابه‌جایی و کنسول لاگ",
-        "نسخه سازمانی 0.0.0.4.1 با پایگاه‌داده اصلی PostgreSQL و حالت آفلاین SQLite برای اندروید، ذخیره‌سازی خارجی فایل‌ها، اسپینر سطوح دارایی، اکسپورت و ایمپورت تمام‌بخش‌ها با اعتبارسنجی مرحله‌ای، ثبت مرخصی و جایگزین شیفت، مخفی‌سازی کامل حساب توسعه‌دهنده، کنسول لاگ خطاها، وب‌هوک‌ها و دو‌زبانه‌سازی کامل (FA/EN).",
+        "مدیریت سطوح قابل نام‌گذاری، مرخصی با فرد جایگزین و نمایش دوزبانه",
+        "افزودن امکان نام‌گذاری سطوح تجهیزات توسط کاربر، ثبت مرخصی و جابه‌جایی شیفت، و پشتیبانی کامل فارسی و انگلیسی.",
         [
-            "مهاجرت بدون اتلاف داده به PostgreSQL به‌همراه حفظ کامل مدل‌ها، ایندکس‌ها، کلیدهای خارجی و محدودیت یکتایی تراکنش‌های خرابی (tx_key و uq_em_asset_started_title) + حالت آفلاین خودکار SQLite در اندروید (Pydroid 3 / Termux)",
-            "ذخیره‌سازی امن فایل‌ها و تصاویر پیوست در دیسک خارجی (../storage/uploads) یا Object Storage (S3) به همراه اسکریپت‌های بکاپ‌گیری و بازیابی منظم",
-            "رفع کامل خطای ثبت دارایی جدید و کارگاه‌ها؛ افزودن مدیریت سطوح قابل نام‌گذاری توسط کاربر و کنترل اسپینر عددی با تبدیل و نمایش خودکار نام سطح و پیشوند کد",
-            "اکسپورت و ایمپورت کامل و تفکیک‌شده تمام بخش‌ها در قالب‌های چندشیتی XLSX، CSV، JSON، SQL و DB با حفظ روابط موجودیت‌ها + پیش‌اعتبارسنجی (Dry-Run) و گزارش خطای سطربه‌سطر",
-            "کنترل دسترسی دانه‌ای در سطح نقش، کاربر و نشست (view/create/edit/delete/export/import/approve) و معماری «برنامه نامرئی» بدون نمایش بخش‌های غیرمجاز",
-            "فرم ثبت مرخصی و جابه‌جایی شیفت با فرد جایگزین و جایگزینی خودکار در تقویم شیفت و اعلان‌های EM + ساده‌سازی فرم ثبت‌نام اولیه",
-            "مخفی‌سازی کامل حساب توسعه‌دهنده در تمام لیست‌ها و خروجی‌ها به همراه کنسول لاگ‌برداری فنی (app_logs) با فایل، شماره خط، تابع و Traceback",
-            "هسته ماژولار با Hook، فیلدهای سفارشی، وب‌هوک‌های HMAC و API Key دوطرفه + دو‌زبانه‌سازی کامل فارسی/انگلیسی، تقویم شمسی/میلادی و منطقه زمانی و رفع کامل کرش‌های Pydroid3 و Termux",
+            "نگهداری امن تصاویر و اسناد پیوست در مسیر مستقل و جلوگیری از ثبت تکراری توقفات",
+            "امکان تغییر نام و ترتیب سطوح کارخانه و تنظیم خودکار پیشوند کد تجهیزات",
+            "دریافت خروجی و ورود دسته‌ای اطلاعات هر بخش با بررسی خطا پیش از ثبت نهایی",
+            "نمایش صرفاً بخش‌ها و دکمه‌هایی که هر کاربر اجازه دسترسی به آن‌ها را دارد",
+            "ثبت مرخصی و جابه‌جایی شیفت با جایگزینی خودکار در اعلان‌های خرابی",
+            "قابلیت انتخاب زبان فارسی/انگلیسی و مشاهده تاریخچه خطاهای سامانه برای راهبران",
         ],
         "0.0.0.4.1.md",
     )
@@ -945,17 +1109,16 @@ def _sync_version_records(conn: Any) -> None:
         conn,
         "0.0.0.4.2",
         "2026-12-28",
-        "تقویم جلالی سراسری، رویدادهای پرسنل و اضافه‌کار، دیباگ گروه‌بندی‌شده، تغییر رمز ۳روشه، مدیریت پنجره واکنش‌گرا و لینک پیشرفته دارایی/BOM",
-        "ارتقا به نسخه 0.0.0.4.2 شامل اتصال چندنقشی اشخاص به دارایی‌ها و زیرمجموعه‌های BOM، کنسول دیباگ جرم‌شناسی با گروه‌بندی و خروجی، تقویم جلالی پیش‌فرض سراسری، فرم پویای رویدادهای پرسنل با ماژول اضافه‌کار و گزارش ماهانه (XLSX/CSV/PDF)، فیلتر هم‌رده/هم‌واحد جایگزین مرخصی، تغییر رمز ۳روشه در صفحه ورود و تفکیک داشبورد شخصی از نمای تخصصی PM.",
+        "تقویم شمسی سراسری، رویدادهای پرسنل و اضافه‌کار، و مدیریت هوشمند پنجره‌ها",
+        "جایگزینی تقویم شمسی در تمام بخش‌ها، افزودن کارپوشه اضافه‌کار و گزارش ماهانه کارکرد، تغییر رمز عبور و تفکیک صفحه شخصی.",
         [
-            "اتصال اشخاص به دستگاه‌ها، واحدها و آیتم‌های BOM در تمام عمق درخت با تعیین نقش مسئولیت (اصلی، پشتیبان، بازرس، اپراتور، فنی) و انتساب دسته‌ای",
-            "بهبود عمیق کنسول دیباگ و لاگ‌گیری (app_logs): ثبت نام کاربری، اکشن، امضای خطا و کانتکست کلاینت + گروه‌بندی خطاهای تکراری و دانلود تکی/دسته‌ای/کامل (JSON/CSV/TXT)",
-            "تقویم جلالی (شمسی) پیش‌فرض سراسری در تمام انتخابگرهای تاریخ، جداول، فیلترها و گزارش‌ها (میلادی فقط با انتخاب زبان انگلیسی)",
-            "نمایش مشخصات کاربر (نام کاربری، کد پرسنلی، نام کامل و سمت) در نوار عنوان و افزودن بازیابی و تغییر رمز عبور ۳روشه در صفحه ورود",
-            "مدیریت هوشمند پنجره‌ها در نمایشگرهای بزرگ (تک‌پنجره خودکار با قفل چندپنجره‌ای و پین) و تمام‌صفحه واکنش‌گرا در نمایشگرهای کوچک با نوار کمینه‌سازی پایین",
-            "تفکیک صفحه اصلی به «داشبورد شخصی من» و «نمای تخصصی و شاخص‌های PM»",
-            "فرم پویای «رویدادهای پرسنل [نام کاربر]» با ماژول کامل اضافه‌کار، مرخصی/جابه‌جایی با قفل درخواست‌کننده و محدودسازی هم‌واحد/هم‌رده، تایید سلسله‌مراتبی و خروجی ماهانه XLSX چندشیتی، CSV و گزارش چاپی PDF",
-            "بازطراحی واکنش‌گرا و کارپسند فرم‌ها همراه با راهنمای گام‌به‌گام جامع تمام بخش‌ها",
+            "اتصال پرسنل به واحدها، دستگاه‌ها و اجزای فرعی با مشخص کردن نقش مسئولیت (اصلی، پشتیبان، بازرس و ...)",
+            "جستجو و خروجی گرفتن از گزارش خطاهای سامانه بر اساس تاریخ و کاربر",
+            "اعمال تقویم شمسی (جلالی) در تمامی انتخابگرهای تاریخ، فیلترها و گزارش‌ها به‌عنوان پیش‌فرض",
+            "نمایش نام کاربری و سمت شغلی در نوار بالای برنامه و افزودن امکان تغییر و بازیابی رمز عبور در صفحه ورود",
+            "هماهنگی اندازه و باز شدن پنجره‌ها در نمایشگرهای بزرگ و موبایل",
+            "تفکیک صفحه اصلی به «داشبورد شخصی من» و «نمای تخصصی شاخص‌های نگهداری»",
+            "فرم اختصاصی رویدادهای پرسنل برای ثبت اضافه‌کار، مرخصی و دریافت گزارش کارکرد ماهانه در قالب اکسل و PDF",
         ],
         "0.0.0.4.2.md",
     )
@@ -963,31 +1126,46 @@ def _sync_version_records(conn: Any) -> None:
         conn,
         "0.0.0.4.3",
         "2026-12-29",
-        "رفع کامل خطای ارتقای اسکیمای SQLite (error_signature) در Pydroid 3 / Termux و یکپارچه‌سازی لانچر 0.0.0.4.3",
-        "افزودن مهاجرت پیش‌نیاز (Pre-Flight Migration) پیش از اجرای schema.sql در مسیر SQLite برای جلوگیری از خطای no such column روی پایگاه‌داده‌های ارتقایافته از نسخه‌های قبلی، ایمن‌سازی ستون‌ها و ایندکس‌های جدول app_logs و همگام‌سازی کامل لانچر main0.0.0.4.3.py.",
+        "بهبود ارتقای سوابق قبلی و یکپارچه‌سازی اجرای برنامه در موبایل و سرور",
+        "رفع خطای ارتقای اطلاعات نسخه‌های قدیمی و روان‌تر شدن اجرا روی گوشی‌های اندروید و سرورهای شبکه.",
         [
-            "افزودن گام Pre-Flight Migration پیش از executescript(schema.sql) در db_manager/connection.py برای ارتقای خودکار و idempotent ستون‌های جدید از جمله app_logs.error_signature، assets_tree.equipment_type و ستون‌های پرسنل/توقفات",
-            "ایمن‌سازی اجرای schema.sql روی دیتابیس‌های ارتقایافته در Pydroid 3، Termux و PythonAnywhere بدون خطای ایندکس یا تکراری‌بودن داده‌های قدیمی",
-            "افزودن گاردهای غیرمخرب PostgreSQL برای ستون‌های جدید app_logs، asset_responsibilities و بازیابی رمز عبور",
-            "ارتقای نقطه ورود یکپارچه به main0.0.0.4.3.py به‌همراه به‌روزرسانی مستندات و بیلد آماده dist/",
+            "بررسی و تکمیل خودکار ستون‌های جدید روی فایل‌های اطلاعات قدیمی پیش از شروع برنامه",
+            "اجرای بی‌نقص سامانه روی محیط‌های گوشی و سرور بدون تداخل با سوابق قبلی",
+            "یکپارچه‌سازی فایل راه‌انداز جدید برنامه و مستندات همراه",
         ],
         "0.0.0.4.3.md",
     )
     _upsert_version(
         conn,
+        "0.0.0.5",
+        "2026-12-30",
+        "حذف اطلاعات نمونه، فرم انباردار و امور اداری، درخواست خرید و دکمه «هم‌اکنون»",
+        "حذف داده‌های پیش‌فرض هنگام نصب تازه، جداسازی دسترسی پرسنل و تجهیزات زیرمجموعه، راه‌اندازی بخش انباردار و امور اداری، و زنجیره تایید چندمرحله‌ای.",
+        [
+            "حذف کامل داده‌ها و شیفت‌های نمونه پیش‌فرض؛ تعریف شیفت‌ها و اطلاعات پایه به‌صورت خالص توسط خود سازمان",
+            "محدودسازی دید و تغییرات هر کاربر تنها به پرسنل، بخش‌ها و دستگاه‌های زیرمجموعه‌اش و مخفی بودن دکمه‌های غیرمجاز",
+            "تعمیم تقویم شمسی و افزودن دکمه «هم‌اکنون» در کنار تمامی تاریخ‌ها و ساعت‌ها برای درج لحظه‌ای",
+            "جداسازی رویدادهای فردی و ایجاد بخش‌های مستقل «انباردار» (حواله، رسید، انبارگردانی با شماره سند) و «امور اداری» (تاییدات و پرونده پرسنلی)",
+            "اتصال مستقیم دستور کار به درخواست قطعه، تایید چندمرحله‌ای سرپرستان و تحویل انبار و درخواست خرید",
+            "تعریف گروه‌های دسترسی آماده برای اعمال سریع روی کاربران و تعیین مراحل تایید اختصاصی",
+        ],
+        "0.0.0.5.md",
+    )
+    _upsert_version(
+        conn,
         APP_VERSION,
         RELEASE_DATE,
-        "حذف داده‌های پیش‌فرض، ایزوله‌سازی سلسله‌مراتبی پرسنل، انباردار با اسناد شماره‌دار، امور اداری، زنجیره تایید چندمرحله‌ای و تقویم جلالی سراسری",
-        "ارتقا به نسخه 0.0.0.5 شامل حذف تزریق داده‌های پیش‌فرض و شیفت‌های از پیش تعیین‌شده، محدودسازی کامل دید و ویرایش به پرسنل و تجهیزات زیرمجموعه، دکمه‌های «هم‌اکنون» و تقویم جلالی در تمام فرم‌ها، انتقال رویدادهای پرسنلی، افزودن فرم‌های «انباردار» و «امور اداری»، درخواست قطعه از دستور کار تا تحویل انبار و فرم درخواست خرید با زنجیره تایید قابل پیکربندی و گروه‌های دسترسی.",
+        "فرم بایگانی دسته‌بندی‌شده، تایید بسته‌شدن کار، پیگیری یکجای درخواست‌ها و فیلتر ترکیبی انبار",
+        "افزودن فرم بایگانی با محدودسازی دسترسی شغلی، تایید سلسله‌مراتبی پیش از بسته‌شدن نهایی کارها، ثبت کامل سابقه ویرایش اسناد، انتقال تعریف شیفت به امور اداری، پیگیری همه درخواست‌ها در رویدادهای پرسنلی، فیلتر دائمی چندفیلتره و حذف کامل عبارت‌های فنی از ظاهر برنامه.",
         [
-            "حذف کامل تزریق داده‌های پیش‌فرض و شیفت‌های از پیش‌تعریف‌شده هنگام مقداردهی دیتابیس؛ تعریف شیفت‌ها و کدهای شیفت از صفر توسط کاربر",
-            "ایزوله‌سازی سخت‌گیرانه سلسله‌مراتبی پرسنل و واحدها و تجهیزات زیرمجموعه همراه با کنترل نمایش دکمه‌ها و عملیات بر اساس دسترسی هر کاربر",
-            "تقویم جلالی (شمسی) سراسری در فرم‌های خرابی اضطراری، توقفات، گزارش کار و تمام فرم‌ها به‌همراه دکمه لحظه‌ای «هم‌اکنون»",
-            "انتقال فرم‌های مرخصی، جایگزین، اضافه‌کار و کارکرد ماهانه از تنظیمات سازمان به «رویدادهای پرسنلی»",
-            "افزودن بخش و فرم جدید «انباردار» با اختیارات کامل انبار، ثبت تغییرات با شماره سند و انبارگردانی مجدد",
-            "افزودن بخش و فرم جدید «امور اداری» شامل کارتابل تایید مرخصی و اضافه‌کار، پرونده پرسنلی و تنظیمات اداری",
-            "گردش کار کامل خرابی ← دستور کار + قطعات BOM تجهیز ← درخواست قطعه ← تایید زنجیره‌ای ← تحویل انباردار و کسر موجودی + فرم درخواست خرید به انبار",
-            "افزودن «ایجاد دسترسی‌های گروهی» و تنظیم زنجیره تایید چندمرحله‌ای اختصاصی برای هر کاربر/گروه در بخش سازمان‌ها و پرسنل",
+            "افزودن فیلترهای دائمی و ترکیبی (کد قطعه، نام قطعه، نام قسمت و دستگاه مربوطه) در درخواست‌های خرید، انبار و قطعه",
+            "انتقال فرم تعریف شیفت‌ها و برنامه نوبت‌کاری به «امور اداری» با حفظ امکان انتخاب شیفت و سمت پرسنل توسط مدیران بخش در «سازمان و پرسنل»",
+            "افزودن بخش «پیگیری همه درخواست‌های من» در رویدادهای پرسنلی برای رصد لحظه‌ای وضعیت درخواست‌های انبار، خرید، قطعات تحویلی، مرخصی، جابه‌جایی و اضافه‌کار",
+            "شماره‌گذاری سند از لحظه ثبت در تمامی توقفات اضطراری (EM) و دستور کارها همراه با امکان ویرایش مجاز و ثبت تاریخچه دقیق تغییرات (ویرایشگر، روش ثبت و تغییرات قبل و بعد)",
+            "افزودن زنجیره تایید قابل تنظیم (سرپرست ایجادکننده، سرپرست مجری، مسئول PM و مراحل دلخواه) پیش از بسته‌شدن نهایی و انتقال خودکار به گزارش کارها و بایگانی",
+            "راه‌اندازی فرم جدید «بایگانی» با دسته‌بندی موضوعی و فیلتر سخت‌گیرانه دسترسی بر اساس شغل و واحد سازمانی هر کاربر",
+            "قرار دادن دکمه‌های مستقل «ثبت تغییرات» و «لغو تغییرات» در هر بخش فرم‌های چندبخشی",
+            "پاک‌سازی کامل ظاهر برنامه، دکمه‌ها و فهرست تغییرات نسخه‌ها از عبارت‌ها و اصطلاحات برنامه‌نویسی و فنی",
         ],
         f"{APP_VERSION}.md",
     )

@@ -43,11 +43,11 @@ def build_personnel_body(params: dict[str, Any]) -> dict[str, Any]:
 def register_personnel_form() -> None:
     FormBuilder.register(
         form_id="personnel_org",
-        title="سازمان، پرسنل، شیفت‌ها و دسترسی‌های گروهی",
-        subtitle="مدیریت ساختار سازمانی زیرمجموعه، تعریف شیفت از صفر، زنجیره تایید، گروه‌های دسترسی و تایید کاربران",
+        title="سازمان، پرسنل و سطوح دسترسی",
+        subtitle="مدیریت واحدهای سازمانی، تعیین شغل و شیفت هر پرسنل، گروه‌های دسترسی و تایید کاربران",
         provider=build_personnel_body,
-        save_label="ذخیره اطلاعات (Save)",
-        cancel_label="انصراف (Cancel)",
+        save_label="ثبت تغییرات",
+        cancel_label="لغو تغییرات",
         supports_save=True,
         default_size="wide",
     )

@@ -54,10 +54,10 @@ def register_versions_form() -> None:
     FormBuilder.register(
         form_id="versions_changelog",
         title="تغییرات و نسخه‌ها",
-        subtitle=f"فهرست تغییرات و مستندات داخلی نسخه‌های سامانه (نسخه {APP_VERSION})",
+        subtitle=f"فهرست تغییرات و مستندات نسخه‌های سامانه (نسخه {APP_VERSION})",
         provider=build_versions_body,
-        save_label="تایید و بستن (Save)",
-        cancel_label="بستن (Cancel)",
+        save_label="بستن",
+        cancel_label="بستن",
         supports_save=False,
         default_size="wide",
     )

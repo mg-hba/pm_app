@@ -37,11 +37,12 @@ def build_personal_events_body(params: dict[str, Any]) -> dict[str, Any]:
         actor_user=user,
     )
     candidates = PersonnelRepository.get_scoped_replacement_candidates(uid) if uid else []
+    my_requests = PersonnelRepository.get_my_all_requests(user) if user else None
 
     return {
         "renderer": "personal_events",
         "dynamic_title": dynamic_title,
-        "dynamic_subtitle": "ثبت اضافه‌کار، مرخصی و جابه‌جایی شیفت، مشاهده کارکرد ماهانه و خروجی چاپی / اکسل",
+        "dynamic_subtitle": "ثبت اضافه‌کار و مرخصی، پیگیری همه درخواست‌های شخصی و مشاهده کارکرد ماهانه",
         "user_id": uid,
         "user_full_name": full_name,
         "jalali_year": year,
@@ -52,6 +53,7 @@ def build_personal_events_body(params: dict[str, Any]) -> dict[str, Any]:
         "leave_swaps": leave_items,
         "replacement_candidates": candidates,
         "monthly_summary": summary,
+        "my_requests": my_requests,
     }
 
 
@@ -59,10 +61,10 @@ def register_personal_events_form() -> None:
     FormBuilder.register(
         form_id="personal_events",
         title="رویدادهای پرسنل",
-        subtitle="ثبت اضافه‌کار، مرخصی، جابه‌جایی شیفت و گزارش کارکرد ماهانه",
+        subtitle="ثبت اضافه‌کار و مرخصی، پیگیری وضعیت تمام درخواست‌ها و گزارش کارکرد ماهانه",
         provider=build_personal_events_body,
-        save_label="ثبت رویداد",
-        cancel_label="بستن",
+        save_label="ثبت تغییرات",
+        cancel_label="لغو تغییرات",
         supports_save=False,
         default_size="wide",
     )

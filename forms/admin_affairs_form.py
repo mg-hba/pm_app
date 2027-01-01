@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from db_manager import AdminAffairsRepository, OvertimeRepository, PersonnelRepository, StorageRepository
+from db_manager import AdminAffairsRepository, OvertimeRepository, PersonnelRepository, ShiftEngine, StorageRepository
 from form_builder import FormBuilder
 
 
@@ -18,6 +18,11 @@ def build_admin_affairs_body(params: dict[str, Any]) -> dict[str, Any]:
         "overtime_items": OvertimeRepository.list_overtime(actor_user=user),
         "attachments": StorageRepository.list_attachments(entity_type="personnel_dossier"),
         "admin_affairs_settings": AdminAffairsRepository.get_settings(),
+        "shift_types": ShiftEngine.list_shift_types(),
+        "shift_codes": ShiftEngine.list_all_shift_codes(),
+        "shifts": PersonnelRepository.list_shifts(),
+        "initial_roster": ShiftEngine.calculate_roster(days_ahead=7),
+        "org_units": PersonnelRepository.list_org_units_flat(actor_user=user),
         "initial_tab": params.get("tab") or "approvals",
     }
 
@@ -25,11 +30,11 @@ def build_admin_affairs_body(params: dict[str, Any]) -> dict[str, Any]:
 def register_admin_affairs_form() -> None:
     FormBuilder.register(
         form_id="admin_affairs",
-        title="فرم امور اداری و پرونده پرسنلی",
-        subtitle="کارتابل تایید مرخصی و اضافه‌کار، پرونده پرسنلی و تنظیمات اختصاصی امور اداری",
+        title="امور اداری و پرونده پرسنلی",
+        subtitle="تایید مرخصی و اضافه‌کار، پرونده پرسنلی، تعریف شیفت‌ها و نوبت‌کاری و تنظیمات اداری",
         provider=build_admin_affairs_body,
-        save_label="ثبت اطلاعات اداری",
-        cancel_label="بستن",
+        save_label="ثبت تغییرات",
+        cancel_label="لغو تغییرات",
         supports_save=False,
         default_size="wide",
     )

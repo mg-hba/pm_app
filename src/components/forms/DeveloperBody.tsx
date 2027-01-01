@@ -433,7 +433,7 @@ export function DeveloperBody({
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
               <div>
                 <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  خروجی و ایمپورت کامل/تفکیک‌شده (۵ فرمت + اعتبارسنجی Dry-Run)
+                  خروجی و ایمپورت کامل/تفکیک‌شده (۵ فرمت + پیش‌بررسی فایل)
                 </h4>
                 <p className="text-slate-500 dark:text-slate-400 mt-0.5">
                   خروجی اکسل چندشیتی شامل شیت رابطه‌ای <span className="font-mono-tabular">bom_relational</span> و حفظ
@@ -498,7 +498,7 @@ export function DeveloperBody({
             <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-slate-600 dark:text-slate-300">
-                  ورود / بازیابی با پیش‌بررسی (Validate First → Upsert Valid Rows):
+                  ورود / بازیابی اطلاعات با پیش‌بررسی خودکار پیش از ثبت:
                 </div>
                 <input
                   ref={fileInputRef}
@@ -536,7 +536,7 @@ export function DeveloperBody({
                         onClick={() => void handleRunDryValidation()}
                         className="px-3 py-1.5 rounded-lg border border-blue-600 text-blue-700 dark:text-blue-300 bg-white dark:bg-slate-900 font-medium cursor-pointer disabled:opacity-60"
                       >
-                        {busy === 'validate' ? 'در حال بررسی...' : 'اعتبارسنجی مجدد (Dry-Run)'}
+                        {busy === 'validate' ? 'در حال بررسی...' : 'بررسی مجدد فایل'}
                       </button>
                       <button
                         type="button"
@@ -544,7 +544,7 @@ export function DeveloperBody({
                         onClick={() => void handleConfirmImport()}
                         className="px-3.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold cursor-pointer disabled:opacity-60"
                       >
-                        {busy === 'import' ? 'در حال ورود اطلاعات...' : 'تایید و اجرای ایمپورت (Upsert)'}
+                        {busy === 'import' ? 'در حال ورود اطلاعات...' : 'تایید و ثبت نهایی'}
                       </button>
                       <button
                         type="button"
@@ -1009,7 +1009,7 @@ export function DeveloperBody({
               <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
                   <span className="font-semibold text-slate-900 dark:text-slate-100">
-                    جزئیات جرم‌شناسی خطا (Forensic Inspector)
+                    جزئیات کامل خطا و وضعیت نشست
                   </span>
                   {selectedLog && (
                     <div className="flex items-center gap-1 text-[10px]">

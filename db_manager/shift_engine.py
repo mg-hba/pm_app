@@ -9,6 +9,7 @@ import json
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from .archive_repo import ArchiveRepository
 from .connection import get_connection
 from .jalali_util import iso_to_jalali_str, normalize_to_iso_date
 
@@ -104,7 +105,7 @@ class ShiftEngine:
             return _run(c)
 
     @classmethod
-    def save_shift_type(cls, payload: dict[str, Any]) -> dict[str, Any]:
+    def save_shift_type(cls, payload: dict[str, Any], actor_user: dict[str, Any] | None = None) -> dict[str, Any]:
         st_id = payload.get("id")
         name = str(payload.get("name") or "").strip()
         if not name:
@@ -259,16 +260,44 @@ class ShiftEngine:
                         )
 
             all_types = cls.list_shift_types(conn)
+            ArchiveRepository.record_archive(
+                conn,
+                category="shifts",
+                action_type="edited" if st_id else "created",
+                entity_type="shift_type",
+                entity_id=target_id,
+                doc_number=f"SHT-{target_id}",
+                title=f"الگوی شیفت: {name}",
+                summary=f"{'ویرایش' if st_id else 'تعریف'} برنامه نوبت‌کاری «{name}» ({shift_count} شیفت، {hours_per_shift} ساعت)",
+                actor_user=actor_user,
+                channel="form_edit" if st_id else "form_create",
+                details={"name": name, "shift_count": shift_count, "cycle_days": cycle_days},
+            )
             for item in all_types:
                 if int(item["id"]) == target_id:
                     return item
             raise ValueError("خطا در ذخیره سیستم شیفت.")
 
     @staticmethod
-    def delete_shift_type(st_id: int) -> bool:
+    def delete_shift_type(st_id: int, actor_user: dict[str, Any] | None = None) -> bool:
         with get_connection() as conn:
+            row = conn.execute("SELECT name FROM shift_types WHERE id = ?", (st_id,)).fetchone()
             cur = conn.execute("DELETE FROM shift_types WHERE id = ?", (st_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+            if deleted and row:
+                ArchiveRepository.record_archive(
+                    conn,
+                    category="shifts",
+                    action_type="deleted",
+                    entity_type="shift_type",
+                    entity_id=int(st_id),
+                    doc_number=f"SHT-{st_id}",
+                    title=f"حذف الگوی شیفت: {row['name']}",
+                    summary=f"الگوی شیفت «{row['name']}» حذف شد.",
+                    actor_user=actor_user,
+                    channel="form_edit",
+                )
+            return deleted
 
     @classmethod
     def get_active_shift_code_ids_at(cls, dt: datetime, conn: Any) -> dict[int, dict[str, Any]]:

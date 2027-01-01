@@ -51,6 +51,8 @@ MIGRATION_TABLE_ORDER: list[str] = [
     "webhooks",
     "webhook_deliveries",
     "api_keys",
+    "document_edit_history",
+    "archive_records",
     "system_settings",
     "system_versions",
 ]
